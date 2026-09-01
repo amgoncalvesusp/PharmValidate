@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any, ClassVar
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
+from typing import ClassVar
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_serializer, field_validator
 
-from .ids import EntityId, FrozenDomainModel
+from .ids import EntityId, FrozenDomainModel, freeze_json_mapping, thaw_json_value
 
 
 class MoleculeRecord(EntityId):
@@ -34,15 +35,57 @@ class ConformerRecord(ChildRecord):
     coordinates_locator: str
     energy_kcal_mol: float | None = None
     delta_energy_kcal_mol: float | None = None
-    generator: dict[str, Any | None] | None = None
-    metadata: dict[str, Any | None] | None = None
+    generator: Mapping[str, object] | None = None
+    metadata: Mapping[str, object] | None = None
+
+    @field_validator("generator", "metadata", mode="before")
+    @classmethod
+    def _freeze_optional_json_mapping(
+        cls,
+        value: object | None,
+        info: ValidationInfo,
+    ) -> Mapping[str, object] | None:
+        if value is None:
+            return None
+        field_name = info.field_name or "payload"
+        return freeze_json_mapping(value, field_name=field_name)
+
+    @field_validator("generator", "metadata", mode="after")
+    @classmethod
+    def _refreeze_optional_json_mapping(
+        cls,
+        value: Mapping[str, object] | None,
+        info: ValidationInfo,
+    ) -> Mapping[str, object] | None:
+        if value is None:
+            return None
+        field_name = info.field_name or "payload"
+        return freeze_json_mapping(value, field_name=field_name)
+
+    @field_serializer("generator", "metadata")
+    def _serialize_optional_json_mapping(self, value: Mapping[str, object] | None) -> object:
+        if value is None:
+            return None
+        return thaw_json_value(value)
 
 
 DomainRecord = MoleculeRecord | MicrospeciesRecord | StereoisomerRecord | ConformerRecord
 
 
 class LineageIndex(FrozenDomainModel):
-    records: dict[UUID, DomainRecord] = Field(default_factory=dict)
+    records: Mapping[UUID, DomainRecord] = Field(default_factory=dict)
+
+    @field_validator("records", mode="before")
+    @classmethod
+    def _freeze_records(cls, value: object) -> Mapping[UUID, DomainRecord]:
+        if not isinstance(value, Mapping):
+            raise ValueError("records must be a mapping.")
+        return MappingProxyType(dict(value))
+
+    @field_validator("records", mode="after")
+    @classmethod
+    def _refreeze_records(cls, value: Mapping[UUID, DomainRecord]) -> Mapping[UUID, DomainRecord]:
+        return MappingProxyType(dict(value))
 
     @classmethod
     def from_records(cls, records: Iterable[DomainRecord]) -> LineageIndex:

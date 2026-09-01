@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
-from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_serializer, field_validator
 
-from .ids import FrozenDomainModel
+from .ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 
 
 class WarningCode(str, Enum):
@@ -24,4 +24,18 @@ class ScientificWarning(FrozenDomainModel):
     code: WarningCode
     message: str
     subject_id: str | None = None
-    details: dict[str, Any | None] = Field(default_factory=dict)
+    details: Mapping[str, object] = Field(default_factory=dict)
+
+    @field_validator("details", mode="before")
+    @classmethod
+    def _freeze_details(cls, value: object) -> Mapping[str, object]:
+        return freeze_json_mapping(value, field_name="details")
+
+    @field_validator("details", mode="after")
+    @classmethod
+    def _refreeze_details(cls, value: Mapping[str, object]) -> Mapping[str, object]:
+        return freeze_json_mapping(value, field_name="details")
+
+    @field_serializer("details")
+    def _serialize_details(self, value: Mapping[str, object]) -> object:
+        return thaw_json_value(value)

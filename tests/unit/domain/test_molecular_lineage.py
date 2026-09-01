@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import MappingProxyType
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -12,6 +14,10 @@ from pharmvalidate.domain.molecules import (
     MoleculeRecord,
     StereoisomerRecord,
 )
+
+
+def _attempt_mutation(target: object, key: object, value: object) -> None:
+    cast(Any, target)[key] = value
 
 
 def test_conformer_retains_full_parent_lineage() -> None:
@@ -103,3 +109,49 @@ def test_lineage_index_rejects_missing_parent_wrong_parent_type_and_cycles() -> 
 
     with pytest.raises(ValueError, match="Cycle detected"):
         LineageIndex.from_records([mol, cyclic_ms, cyclic_st])
+
+
+def test_lineage_payloads_are_deeply_immutable_and_json_round_trip_safe() -> None:
+    mol = MoleculeRecord(user_id="CHEMBL1", canonical_smiles="CCN")
+    ms = MicrospeciesRecord(parent_uuid=mol.uuid, user_id="CHEMBL1__ms01", formal_charge=1)
+    st = StereoisomerRecord(parent_uuid=ms.uuid, user_id="CHEMBL1__ms01__st01")
+    conf = ConformerRecord(
+        parent_uuid=st.uuid,
+        user_id="CHEMBL1__ms01__st01__conf0001",
+        coordinates_locator="conformers/conf0001.sdf",
+        generator={"engine": "rdkit", "steps": ["embed", {"name": "minimize"}]},
+        metadata={"scores": {"mmff": -7.2}, "tags": ["low-energy"]},
+    )
+    lineage = LineageIndex.from_records([mol, ms, st, conf])
+
+    assert isinstance(conf.generator, MappingProxyType)
+    assert isinstance(conf.metadata, MappingProxyType)
+    assert isinstance(lineage.records, MappingProxyType)
+    assert isinstance(conf.generator["steps"], tuple)
+    assert isinstance(conf.metadata["scores"], MappingProxyType)
+
+    with pytest.raises(TypeError):
+        _attempt_mutation(conf.generator, "engine", "openbabel")
+
+    with pytest.raises(TypeError):
+        _attempt_mutation(conf.generator["steps"], 0, "optimize")
+
+    with pytest.raises(TypeError):
+        _attempt_mutation(conf.metadata["scores"], "mmff", -8.0)
+
+    with pytest.raises(TypeError):
+        _attempt_mutation(lineage.records, mol.uuid, mol)
+
+    dumped = conf.model_dump_json()
+    restored = ConformerRecord.model_validate_json(dumped)
+    assert restored == conf
+
+
+def test_conformer_rejects_non_json_payload_objects() -> None:
+    with pytest.raises(ValidationError):
+        ConformerRecord(
+            parent_uuid=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            user_id="CHEMBL1__ms01__st01__conf0001",
+            coordinates_locator="conformers/conf0001.sdf",
+            generator={"engine": object()},
+        )
