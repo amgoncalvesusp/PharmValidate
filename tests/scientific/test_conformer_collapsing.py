@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -539,6 +540,11 @@ def test_input_fingerprint_is_stable_validated_and_verifiable_against_trusted_in
     with pytest.raises(ValidationError):
         ParentPharmacophoreResult.model_validate(payload)
 
+    payload = forward.model_dump(mode="json")
+    payload.pop("input_evidence_schema_version")
+    with pytest.raises(ValidationError):
+        ParentPharmacophoreResult.model_validate(payload)
+
 
 def test_external_verification_detects_recomputed_checksum_boundary() -> None:
     original_observations = [_observation("P", 2, score=3.0)]
@@ -550,3 +556,103 @@ def test_external_verification_detects_recomputed_checksum_boundary() -> None:
     assert verify_input_evidence(rewritten, rewritten_observations, policy)
     assert not verify_input_evidence(rewritten, original_observations, policy)
     assert original.input_evidence_sha256 != rewritten.input_evidence_sha256
+
+
+def _observation_from_payload(
+    observation: PharmacophoreObservation,
+    path: tuple[str, ...],
+    value: object,
+) -> PharmacophoreObservation:
+    payload = observation.model_dump(mode="json")
+    target = cast(dict[str, object], payload)
+    for key in path[:-1]:
+        nested = target[key]
+        assert isinstance(nested, dict)
+        target = cast(dict[str, object], nested)
+    target[path[-1]] = value
+    return PharmacophoreObservation.model_validate(payload)
+
+
+def test_input_fingerprint_is_relocatable_but_binds_scientific_source_evidence() -> None:
+    policy = AggregationPolicy()
+    baseline = _observation("P", 2, score=3.0)
+    baseline_digest = calculate_input_evidence_sha256([baseline], policy)
+
+    relocated = _observation_from_payload(
+        baseline,
+        ("source_provenance", "source_path"),
+        "D:/relocated/project/results.csv",
+    )
+    assert calculate_input_evidence_sha256([relocated], policy) == baseline_digest
+
+    second = _observation("P", 3, score=1.0, source="second.csv")
+    baseline_first = _observation_from_payload(
+        baseline, ("source_provenance", "source_path"), "A:/first.csv"
+    )
+    baseline_second = _observation_from_payload(
+        second, ("source_provenance", "source_path"), "Z:/second.csv"
+    )
+    relocated_first = _observation_from_payload(
+        baseline_first, ("source_provenance", "source_path"), "Z:/first.csv"
+    )
+    relocated_second = _observation_from_payload(
+        baseline_second, ("source_provenance", "source_path"), "A:/second.csv"
+    )
+    assert calculate_input_evidence_sha256(
+        [baseline_first, baseline_second], policy
+    ) == calculate_input_evidence_sha256([relocated_first, relocated_second], policy)
+
+    changed_sha = _observation_from_payload(
+        baseline,
+        ("source_provenance", "source_sha256"),
+        "b" * 64,
+    )
+    changed_row = _observation_from_payload(
+        baseline,
+        ("source_provenance", "source_row_number"),
+        9,
+    )
+    changed_mapping = _observation_from_payload(
+        baseline,
+        ("source_provenance", "column_mapping", "score"),
+        "OtherScore",
+    )
+    changed_score = _observation_from_payload(baseline, ("score",), 4.0)
+    changed_id = _observation_from_payload(baseline, ("parent_molecule_id",), "OTHER")
+
+    xlsx_payload = baseline.model_dump(mode="json")
+    xlsx_payload["source_provenance"]["source_path"] = "results.xlsx"
+    xlsx_payload["source_provenance"]["source_format"] = "xlsx"
+    xlsx_payload["source_provenance"]["sheet_name"] = "Sheet A"
+    xlsx_baseline = PharmacophoreObservation.model_validate(xlsx_payload)
+    xlsx_other_sheet_payload = deepcopy(xlsx_payload)
+    xlsx_other_sheet_payload["source_provenance"]["sheet_name"] = "Sheet B"
+    xlsx_other_sheet = PharmacophoreObservation.model_validate(xlsx_other_sheet_payload)
+
+    assert calculate_input_evidence_sha256(
+        [xlsx_baseline], policy
+    ) != calculate_input_evidence_sha256([xlsx_other_sheet], policy)
+    for changed in (changed_sha, changed_row, changed_mapping, changed_score, changed_id):
+        assert calculate_input_evidence_sha256([changed], policy) != baseline_digest
+
+
+def test_public_fingerprint_and_verification_reject_impossible_scientific_groups() -> None:
+    policy = AggregationPolicy()
+    mixed_direction = [
+        _observation("P", 2, score=3.0),
+        _observation("P", 3, score=1.0, direction=ScoreDirection.LOWER_IS_BETTER),
+    ]
+    contradictory_class = [
+        _observation("P", 2, score=3.0),
+        _observation("P", 3, score=1.0, experimental_class=DatasetClass.DECOY),
+    ]
+    valid_result = collapse_to_parent([_observation("P", 4, score=2.0)], policy)[0]
+
+    for impossible, message in (
+        (mixed_direction, "mixed score directions"),
+        (contradictory_class, "contradictory experimental classes"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            calculate_input_evidence_sha256(impossible, policy)
+        with pytest.raises(ValueError, match=message):
+            verify_input_evidence(valid_result, impossible, policy)

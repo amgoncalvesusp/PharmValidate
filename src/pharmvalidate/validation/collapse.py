@@ -55,7 +55,7 @@ class ParentPharmacophoreResult(FrozenDomainModel):
     no_hit_count: int = Field(ge=0)
     missing_failed_count: int = Field(ge=0)
     aggregation_policy: AggregationPolicy
-    input_evidence_schema_version: Literal["1"] = INPUT_EVIDENCE_SCHEMA_VERSION
+    input_evidence_schema_version: Literal["1"]
     input_evidence_sha256: str
     metadata: Mapping[str, object] = Field(default_factory=dict)
 
@@ -325,6 +325,7 @@ def _collapse_group(
         no_hit_count=no_hit_count,
         missing_failed_count=missing_count,
         aggregation_policy=policy,
+        input_evidence_schema_version=INPUT_EVIDENCE_SCHEMA_VERSION,
         input_evidence_sha256=calculate_input_evidence_sha256(ordered, policy),
         metadata=_aggregation_metadata(policy),
     )
@@ -375,19 +376,17 @@ def calculate_input_evidence_sha256(
 
     policy = _validated_policy(aggregation_policy)
     canonical = _canonical_input_observations(observations, policy)
+    projected_observations = sorted(
+        (_fingerprint_observation(item) for item in canonical),
+        key=_canonical_json,
+    )
     payload = {
         "aggregation_policy": policy.model_dump(mode="json"),
         "domain": _INPUT_EVIDENCE_DOMAIN,
         "schema_version": INPUT_EVIDENCE_SCHEMA_VERSION,
-        "source_observations": [item.model_dump(mode="json") for item in canonical],
+        "source_observations": projected_observations,
     }
-    encoded = json.dumps(
-        payload,
-        allow_nan=False,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
+    encoded = _canonical_json(payload).encode("utf-8")
     domain_separated = _INPUT_EVIDENCE_DOMAIN.encode("ascii") + b"\x00" + encoded
     return sha256(domain_separated).hexdigest()
 
@@ -426,7 +425,32 @@ def _canonical_input_observations(
         validated.append(PharmacophoreObservation.model_validate(item.model_dump(mode="json")))
     _reject_duplicate_provenance(validated)
     _validate_evidence_members(validated, policy)
+    _one_direction(validated)
+    _one_experimental_class(validated)
     return tuple(sorted(validated, key=_provenance_sort_key))
+
+
+def _fingerprint_observation(observation: PharmacophoreObservation) -> dict[str, object]:
+    """Project persisted evidence onto a relocatable, scientifically complete payload."""
+
+    payload = observation.model_dump(mode="json")
+    source = payload["source_provenance"]
+    if not isinstance(source, dict):
+        raise ValueError("Observation source provenance must serialize as a JSON object.")
+    relocatable_source = dict(source)
+    relocatable_source.pop("source_path", None)
+    payload["source_provenance"] = relocatable_source
+    return payload
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
 
 
 def _derived_values(
