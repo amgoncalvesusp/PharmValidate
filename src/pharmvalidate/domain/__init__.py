@@ -31,11 +31,24 @@ from .pharmacophore import (
     ScoreDirection,
 )
 from .provenance import ProvenanceRecord
+from .validation import (
+    ConfusionMetrics,
+    RocPoint,
+    RocResult,
+    ThresholdCandidate,
+    ThresholdMode,
+    ThresholdResult,
+    ValidationInput,
+    ValidationSample,
+    ValidationWarning,
+    ValidationWarningCode,
+)
 from .warnings import ScientificWarning, WarningCode
 
 __all__ = [
     "ColumnMapping",
     "ConformerRecord",
+    "ConfusionMetrics",
     "DatasetAuditResult",
     "DatasetClass",
     "DatasetColumn",
@@ -60,7 +73,16 @@ __all__ = [
     "ProvenanceRecord",
     "ScientificWarning",
     "ResultState",
+    "RocPoint",
+    "RocResult",
     "ScoreDirection",
     "StereoisomerRecord",
+    "ThresholdCandidate",
+    "ThresholdMode",
+    "ThresholdResult",
+    "ValidationInput",
+    "ValidationSample",
+    "ValidationWarning",
+    "ValidationWarningCode",
     "WarningCode",
 ]
