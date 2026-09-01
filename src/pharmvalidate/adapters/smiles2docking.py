@@ -34,6 +34,17 @@ RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
 RAW_SMILES_COLUMNS = frozenset({"SMILES", "Canonical_SMILES", "Isomeric_SMILES"})
 
 
+class _ImportedTable:
+    def __init__(
+        self,
+        *,
+        headers: Sequence[str],
+        rows: Sequence[tuple[int, Mapping[str, object]]],
+    ) -> None:
+        self.headers = tuple(headers)
+        self.rows = tuple(rows)
+
+
 def export_smiles2docking_input(
     records: Iterable[ConversionResult | MoleculeRecord],
     output_path: Path,
@@ -66,19 +77,40 @@ def import_smiles2docking_results(
     if source_path.suffix.lower() not in SUPPORTED_IMPORT_SUFFIXES:
         raise ValueError(f"Unsupported SMILES2Docking results format '{source_path.suffix}'.")
 
-    raw_rows = _read_rows(source_path)
-    if not raw_rows:
+    imported_table = _read_table(source_path)
+    normalized_mapping = (mapping or Smiles2DockingImportMapping()).resolve(
+        headers=list(imported_table.headers)
+    )
+    if not imported_table.rows:
         return Smiles2DockingImportResult()
 
-    normalized_mapping = (mapping or Smiles2DockingImportMapping()).resolve(
-        headers=list(raw_rows[0][1].keys())
-    )
     seen_user_ids: set[str] = set()
     records: list[MicrospeciesRecord] = []
     errors: list[Smiles2DockingImportError] = []
 
-    for row_number, row in raw_rows:
+    for row_number, row in imported_table.rows:
         user_id = str(row[normalized_mapping.user_id_column]).strip()
+        if not user_id:
+            errors.append(
+                Smiles2DockingImportError(
+                    row_number=row_number,
+                    message="Microspecies identifier is required.",
+                    row_data=normalize_row_data(row),
+                )
+            )
+            continue
+
+        parent_uuid_value = str(row[normalized_mapping.parent_uuid_column]).strip()
+        if not parent_uuid_value:
+            errors.append(
+                Smiles2DockingImportError(
+                    row_number=row_number,
+                    message="Parent UUID is required.",
+                    row_data=normalize_row_data(row),
+                )
+            )
+            continue
+
         if user_id in seen_user_ids:
             errors.append(
                 Smiles2DockingImportError(
@@ -106,7 +138,7 @@ def import_smiles2docking_results(
 
         try:
             record = MicrospeciesRecord(
-                parent_uuid=UUID(str(row[normalized_mapping.parent_uuid_column]).strip()),
+                parent_uuid=UUID(parent_uuid_value),
                 user_id=user_id,
                 formal_charge=charge,
             )
@@ -188,31 +220,32 @@ def _sanitize_text_cell(value: str, *, column_name: str) -> str:
     return value
 
 
-def _read_rows(path: Path) -> list[tuple[int, Mapping[str, object]]]:
+def _read_table(path: Path) -> _ImportedTable:
     suffix = path.suffix.lower()
     if suffix == ".xlsx":
-        return _read_xlsx_rows(path)
+        return _read_xlsx_table(path)
     if suffix in {".csv", ".smi"}:
         delimiter = "," if suffix == ".csv" else "\t"
-        return _read_delimited_rows(path, delimiter=delimiter)
+        return _read_delimited_table(path, delimiter=delimiter)
     raise ValueError(f"Unsupported SMILES2Docking results format '{suffix}'.")
 
 
-def _read_delimited_rows(path: Path, *, delimiter: str) -> list[tuple[int, Mapping[str, object]]]:
+def _read_delimited_table(path: Path, *, delimiter: str) -> _ImportedTable:
     with path.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         if reader.fieldnames is None:
-            return []
-        return [
+            return _ImportedTable(headers=(), rows=())
+        rows = [
             (
                 row_index,
                 {key: (value if value is not None else "") for key, value in row.items()},
             )
             for row_index, row in enumerate(reader, start=2)
         ]
+    return _ImportedTable(headers=reader.fieldnames, rows=rows)
 
 
-def _read_xlsx_rows(path: Path) -> list[tuple[int, Mapping[str, object]]]:
+def _read_xlsx_table(path: Path) -> _ImportedTable:
     workbook = load_workbook(path, read_only=True, data_only=True)
     sheet: Worksheet | None
     if "Molecules" in workbook.sheetnames:
@@ -220,12 +253,12 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, Mapping[str, object]]]:
     else:
         sheet = workbook.active
     if sheet is None:
-        return []
+        return _ImportedTable(headers=(), rows=())
     rows = list(sheet.iter_rows(values_only=True))
     if not rows:
-        return []
+        return _ImportedTable(headers=(), rows=())
 
-    header_row = [str(cell).strip() if cell is not None else "" for cell in rows[0]]
+    header_row = [str(cell).strip() for cell in rows[0] if cell is not None]
     normalized_rows: list[tuple[int, Mapping[str, object]]] = []
     for row_index, raw_values in enumerate(rows[1:], start=2):
         row_values = {
@@ -234,7 +267,7 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, Mapping[str, object]]]:
             if header
         }
         normalized_rows.append((row_index, row_values))
-    return normalized_rows
+    return _ImportedTable(headers=header_row, rows=normalized_rows)
 
 
 def _atomic_write(destination: Path, writer: Callable[[Path], None]) -> Path:

@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from pharmvalidate.adapters.smiles2docking import (
     Smiles2DockingImportMapping,
@@ -16,6 +16,15 @@ from pharmvalidate.chemistry import convert_file_to_smiles
 from pharmvalidate.domain.molecules import MoleculeRecord
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[2] / "fixtures" / "molecules"
+
+
+def _write_header_only_xlsx(path: Path, headers: list[str]) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "Molecules"
+    sheet.append(headers)
+    workbook.save(path)
 
 
 @pytest.fixture
@@ -249,6 +258,105 @@ def test_import_rejects_ambiguous_and_missing_column_mappings(tmp_path: Path) ->
             missing_path,
             mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
         )
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_import_header_only_valid_file_returns_empty_result(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f"header_only.{suffix}"
+    headers = ["Microspecies_ID", "Parent_UUID", "Formal_Charge"]
+
+    if suffix == "csv":
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers)
+            writer.writeheader()
+    else:
+        _write_header_only_xlsx(path, headers)
+
+    imported = import_smiles2docking_results(
+        path,
+        mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+    )
+
+    assert imported.records == ()
+    assert imported.errors == ()
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_import_header_only_missing_required_column_raises(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f"missing_header.{suffix}"
+    headers = ["Microspecies_ID", "Formal_Charge"]
+
+    if suffix == "csv":
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers)
+            writer.writeheader()
+    else:
+        _write_header_only_xlsx(path, headers)
+
+    with pytest.raises(ValueError, match="Missing required column"):
+        import_smiles2docking_results(
+            path,
+            mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+        )
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_import_header_only_ambiguous_column_raises(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f"ambiguous_header.{suffix}"
+    headers = ["Microspecies_ID", "Molecule_ID", "Parent_UUID", "Formal_Charge"]
+
+    if suffix == "csv":
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers)
+            writer.writeheader()
+    else:
+        _write_header_only_xlsx(path, headers)
+
+    with pytest.raises(ValueError, match="Ambiguous column mapping"):
+        import_smiles2docking_results(path)
+
+
+def test_import_reports_blank_required_identifiers_with_correct_row_numbers(
+    tmp_path: Path,
+    parent_uuid: UUID,
+) -> None:
+    path = tmp_path / "blank_ids.csv"
+    rows = [
+        {
+            "Parent_UUID": str(parent_uuid),
+            "Microspecies_ID": "CHEMBL1__ms01",
+            "Formal_Charge": "0",
+        },
+        {
+            "Parent_UUID": str(parent_uuid),
+            "Microspecies_ID": "   ",
+            "Formal_Charge": "1",
+        },
+        {
+            "Parent_UUID": "   ",
+            "Microspecies_ID": "CHEMBL1__ms03",
+            "Formal_Charge": "1",
+        },
+        {
+            "Parent_UUID": str(parent_uuid),
+            "Microspecies_ID": "CHEMBL1__ms04",
+            "Formal_Charge": "2",
+        },
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    imported = import_smiles2docking_results(
+        path,
+        mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+    )
+
+    assert [record.user_id for record in imported.records] == ["CHEMBL1__ms01", "CHEMBL1__ms04"]
+    assert [error.row_number for error in imported.errors] == [3, 4]
+    assert "Microspecies identifier is required" in imported.errors[0].message
+    assert "Parent UUID is required" in imported.errors[1].message
 
 
 def test_import_round_trip_from_exported_csv(
