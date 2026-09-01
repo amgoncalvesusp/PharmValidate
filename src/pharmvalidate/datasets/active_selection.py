@@ -36,26 +36,21 @@ from pharmvalidate.domain.ids import (
     thaw_json_value,
 )
 
-
-class ActivityAssay(str, Enum):
-    KI = "Ki"
-    IC50 = "IC50"
-    EC50 = "EC50"
-
-
-class ActivityScale(str, Enum):
-    CONCENTRATION = "concentration"
-    NEGATIVE_LOG_MOLAR = "negative_log_molar"
-
-
-class ActivityConversionError(ValueError):
-    """An activity cannot be converted without changing its scientific meaning."""
+from .activity import (
+    SERIALIZED_ACTIVITY_UNIT_TO_MOLAR,
+    ActivityAssay,
+    ActivityConversionError,
+    ActivityScale,
+    ConvertedActivity,
+    convert_activity_to_negative_log,
+)
 
 
 class ActiveSelectionOutcome(str, Enum):
     INCLUDED = "INCLUDED"
     EXCLUDED_NOT_ACTIVE = "EXCLUDED_NOT_ACTIVE"
     EXCLUDED_MISSING_ID = "EXCLUDED_MISSING_ID"
+    EXCLUDED_DUPLICATE_ID = "EXCLUDED_DUPLICATE_ID"
     EXCLUDED_INVALID_STRUCTURE = "EXCLUDED_INVALID_STRUCTURE"
     EXCLUDED_NON_SINGLE_STRUCTURE = "EXCLUDED_NON_SINGLE_STRUCTURE"
     EXCLUDED_INVALID_ACTIVITY = "EXCLUDED_INVALID_ACTIVITY"
@@ -72,35 +67,9 @@ class ActiveSelectionWarningCode(str, Enum):
     MIXED_ASSAY_TYPES = "MIXED_ASSAY_TYPES"
 
 
-_UNIT_TO_MOLAR: Mapping[str, float] = MappingProxyType(
-    {
-        "m": 1.0,
-        "mm": 1e-3,
-        "um": 1e-6,
-        "μm": 1e-6,
-        "nm": 1e-9,
-        "pm": 1e-12,
-    }
-)
-
-_UNIT_DISPLAY_TO_MOLAR: Mapping[str, float] = MappingProxyType(
-    {"M": 1.0, "mM": 1e-3, "uM/µM": 1e-6, "nM": 1e-9, "pM": 1e-12}
-)
-
-
-class ConvertedActivity(FrozenDomainModel):
-    assay_type: ActivityAssay
-    negative_log_molar: float
-    original_value: float
-    original_unit: str | None
-    original_scale: ActivityScale
-
-    @field_validator("negative_log_molar", "original_value")
-    @classmethod
-    def _require_finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("Activity values must be finite JSON numbers.")
-        return value
+_SELECTION_ALGORITHM = "pActivity eligibility plus deterministic farthest-first diversity"
+_SELECTION_ALGORITHM_VERSION = "1"
+_ACTIVITY_FORMULA = "pActivity = -log10(concentration in mol/L)"
 
 
 class ActiveSelectionConfig(FrozenDomainModel):
@@ -119,18 +88,44 @@ class ActiveSelectionConfig(FrozenDomainModel):
     assay_type_field: str = "assay_type"
     activity_scale_field: str = "activity_scale"
 
-    @field_validator("potency_cutoff")
+    @field_validator("potency_cutoff", mode="before")
     @classmethod
-    def _finite_cutoff(cls, value: float | None) -> float | None:
-        if value is not None and not math.isfinite(value):
+    def _finite_cutoff(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("potency_cutoff must be a JSON number.")
+        numeric = float(value)
+        if not math.isfinite(numeric):
             raise ValueError("potency_cutoff must be finite.")
+        return numeric
+
+    @field_validator("top_fraction", mode="before")
+    @classmethod
+    def _valid_fraction(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("top_fraction must be a JSON number.")
+        numeric = float(value)
+        if not math.isfinite(numeric) or not 0.0 < numeric <= 1.0:
+            raise ValueError("top_fraction must be in the interval (0, 1].")
+        return numeric
+
+    @field_validator("diversity_count", mode="before")
+    @classmethod
+    def _strict_diversity_count(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if type(value) is not int:
+            raise ValueError("diversity_count must be a true integer.")
         return value
 
-    @field_validator("top_fraction")
+    @field_validator("unique_experimental_activity", "standard_scale", mode="before")
     @classmethod
-    def _valid_fraction(cls, value: float | None) -> float | None:
-        if value is not None and (not math.isfinite(value) or not 0.0 < value <= 1.0):
-            raise ValueError("top_fraction must be in the interval (0, 1].")
+    def _strict_booleans(cls, value: object) -> bool:
+        if type(value) is not bool:
+            raise ValueError("Selection flags must be true booleans.")
         return value
 
     @field_validator("descriptor_subset")
@@ -177,12 +172,24 @@ class ActiveSelectionTrace(FrozenDomainModel):
     outcome: ActiveSelectionOutcome
     details: Mapping[str, object] = Field(default_factory=dict)
 
-    @field_validator("negative_log_molar")
+    @field_validator("source_row_number", mode="before")
     @classmethod
-    def _finite_activity(cls, value: float | None) -> float | None:
-        if value is not None and not math.isfinite(value):
-            raise ValueError("Trace activities must be finite JSON numbers.")
+    def _strict_row_number(cls, value: object) -> int:
+        if type(value) is not int:
+            raise ValueError("source_row_number must be a true integer.")
         return value
+
+    @field_validator("negative_log_molar", mode="before")
+    @classmethod
+    def _finite_activity(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("Trace activities must be JSON numbers.")
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("Trace activities must be finite JSON numbers.")
+        return numeric
 
     @field_validator("details", mode="before")
     @classmethod
@@ -200,34 +207,70 @@ class ActiveSelectionTrace(FrozenDomainModel):
 
 
 class ActiveSelectionProvenance(FrozenDomainModel):
-    algorithm: str = "pActivity eligibility plus deterministic farthest-first diversity"
-    algorithm_version: str = "1"
-    activity_formula: str = "pActivity = -log10(concentration in mol/L)"
+    algorithm: Literal["pActivity eligibility plus deterministic farthest-first diversity"] = (
+        _SELECTION_ALGORITHM
+    )
+    algorithm_version: Literal["1"] = _SELECTION_ALGORITHM_VERSION
+    activity_formula: Literal["pActivity = -log10(concentration in mol/L)"] = _ACTIVITY_FORMULA
     allowed_assays: tuple[ActivityAssay, ...] = tuple(ActivityAssay)
     unit_to_molar: Mapping[str, str]
     rdkit_version: str
     descriptor_definitions: Mapping[str, str]
     normalized_config: Mapping[str, object]
 
+    @field_validator("rdkit_version", mode="before")
+    @classmethod
+    def _require_recorded_rdkit_version(cls, value: object) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("rdkit_version must record a nonblank producer version.")
+        return value.strip()
+
+    @field_validator("allowed_assays")
+    @classmethod
+    def _require_exact_assay_panel(
+        cls, value: tuple[ActivityAssay, ...]
+    ) -> tuple[ActivityAssay, ...]:
+        if value != tuple(ActivityAssay):
+            raise ValueError("allowed_assays must exactly match the frozen v1 assay panel.")
+        return value
+
     @field_validator("unit_to_molar", "descriptor_definitions", mode="before")
     @classmethod
     def _freeze_strings(cls, value: object) -> Mapping[str, str]:
-        return freeze_string_mapping(value, field_name="provenance", value_name="strings")
+        frozen = freeze_string_mapping(value, field_name="provenance", value_name="strings")
+        return frozen
 
     @field_validator("unit_to_molar", "descriptor_definitions", mode="after")
     @classmethod
     def _refreeze_strings(cls, value: Mapping[str, str]) -> Mapping[str, str]:
-        return freeze_string_mapping(value, field_name="provenance", value_name="strings")
+        frozen = freeze_string_mapping(value, field_name="provenance", value_name="strings")
+        return frozen
 
     @field_validator("normalized_config", mode="before")
     @classmethod
     def _freeze_config(cls, value: object) -> Mapping[str, object]:
-        return freeze_json_mapping(value, field_name="normalized_config")
+        if not isinstance(value, Mapping):
+            raise ValueError("normalized_config must be a JSON object.")
+        if set(value) != set(ActiveSelectionConfig.model_fields):
+            raise ValueError("normalized_config must contain the complete selection schema.")
+        normalized = ActiveSelectionConfig.model_validate(value).model_dump(mode="json")
+        return freeze_json_mapping(normalized, field_name="normalized_config")
 
     @field_validator("normalized_config", mode="after")
     @classmethod
     def _refreeze_config(cls, value: Mapping[str, object]) -> Mapping[str, object]:
-        return freeze_json_mapping(value, field_name="normalized_config")
+        if set(value) != set(ActiveSelectionConfig.model_fields):
+            raise ValueError("normalized_config must contain the complete selection schema.")
+        normalized = ActiveSelectionConfig.model_validate(value).model_dump(mode="json")
+        return freeze_json_mapping(normalized, field_name="normalized_config")
+
+    @model_validator(mode="after")
+    def _validate_frozen_scientific_contract(self) -> ActiveSelectionProvenance:
+        if dict(self.unit_to_molar) != dict(SERIALIZED_ACTIVITY_UNIT_TO_MOLAR):
+            raise ValueError("unit_to_molar must exactly match the frozen unit alias table.")
+        if dict(self.descriptor_definitions) != dict(DESCRIPTOR_DEFINITIONS):
+            raise ValueError("descriptor_definitions must match the frozen descriptor panel.")
+        return self
 
     @field_serializer("unit_to_molar", "descriptor_definitions")
     def _serialize_strings(self, value: Mapping[str, str]) -> dict[str, str]:
@@ -246,6 +289,13 @@ class ActiveSelectionResult(FrozenDomainModel):
     outcome_counts: Mapping[str, int]
     warnings: tuple[ActiveSelectionWarning, ...] = ()
     provenance: ActiveSelectionProvenance
+
+    @field_validator("input_count", mode="before")
+    @classmethod
+    def _strict_input_count(cls, value: object) -> int:
+        if type(value) is not int:
+            raise ValueError("input_count must be a true integer.")
+        return value
 
     @field_validator("outcome_counts", mode="before")
     @classmethod
@@ -307,46 +357,6 @@ class _Candidate:
     descriptors: MolecularDescriptorValues
 
 
-def convert_activity_to_negative_log(
-    *,
-    value: object,
-    assay_type: object,
-    unit: object,
-    scale: object,
-) -> ConvertedActivity:
-    assay = _parse_assay(assay_type)
-    activity_scale = _parse_scale(scale)
-    numeric_value = _parse_finite_number(value)
-    if activity_scale is ActivityScale.NEGATIVE_LOG_MOLAR:
-        if unit is not None and (not isinstance(unit, str) or unit.strip()):
-            raise ActivityConversionError("Negative-log activities must not specify a unit.")
-        return ConvertedActivity(
-            assay_type=assay,
-            negative_log_molar=numeric_value,
-            original_value=numeric_value,
-            original_unit=None,
-            original_scale=activity_scale,
-        )
-    if numeric_value <= 0.0:
-        raise ActivityConversionError("Concentration activities must be positive.")
-    if not isinstance(unit, str) or not unit.strip():
-        raise ActivityConversionError("Concentration activities require a known unit.")
-    normalized_unit = unit.strip().casefold().replace("µ", "μ")
-    multiplier = _UNIT_TO_MOLAR.get(normalized_unit)
-    if multiplier is None:
-        raise ActivityConversionError(f"Unsupported concentration unit {unit!r}.")
-    molar_value = numeric_value * multiplier
-    if not math.isfinite(molar_value) or molar_value <= 0.0:
-        raise ActivityConversionError("Converted molar activity must be positive and finite.")
-    return ConvertedActivity(
-        assay_type=assay,
-        negative_log_molar=-math.log10(molar_value),
-        original_value=numeric_value,
-        original_unit=unit.strip(),
-        original_scale=activity_scale,
-    )
-
-
 def select_actives(
     dataset: DatasetAuditResult | DatasetMappingResult | Iterable[DatasetRow],
     config: ActiveSelectionConfig,
@@ -354,7 +364,15 @@ def select_actives(
     rows = _dataset_rows(dataset)
     trace_by_row: dict[int, ActiveSelectionTrace] = {}
     candidates: list[_Candidate] = []
+    duplicate_id_counts = Counter(row.molecule_id for row in rows if row.molecule_id is not None)
     for row in rows:
+        if row.molecule_id is not None and duplicate_id_counts[row.molecule_id] > 1:
+            trace_by_row[row.source_row_number] = _basic_trace(
+                row,
+                ActiveSelectionOutcome.EXCLUDED_DUPLICATE_ID,
+                details={"occurrence_count": duplicate_id_counts[row.molecule_id]},
+            )
+            continue
         outcome = _screen_row(row, config)
         if isinstance(outcome, ActiveSelectionTrace):
             trace_by_row[row.source_row_number] = outcome
@@ -662,45 +680,9 @@ def _basic_trace(
     )
 
 
-def _parse_assay(value: object) -> ActivityAssay:
-    if not isinstance(value, str) or not value.strip():
-        raise ActivityConversionError("An explicit assay type is required.")
-    normalized = value.strip().casefold()
-    lookup = {assay.value.casefold(): assay for assay in ActivityAssay}
-    assay = lookup.get(normalized)
-    if assay is None:
-        raise ActivityConversionError("Only Ki, IC50, and EC50 assay types are supported.")
-    return assay
-
-
-def _parse_scale(value: object) -> ActivityScale:
-    if isinstance(value, ActivityScale):
-        return value
-    if not isinstance(value, str):
-        raise ActivityConversionError("Activity scale must be explicit.")
-    try:
-        return ActivityScale(value.strip().casefold())
-    except ValueError as exc:
-        raise ActivityConversionError(f"Unsupported activity scale {value!r}.") from exc
-
-
-def _parse_finite_number(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
-        raise ActivityConversionError("Activity value must be numeric.")
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ActivityConversionError("Activity value must be numeric.") from exc
-    if not math.isfinite(numeric):
-        raise ActivityConversionError("Activity value must be finite.")
-    return numeric
-
-
 def _selection_provenance(config: ActiveSelectionConfig) -> ActiveSelectionProvenance:
     return ActiveSelectionProvenance(
-        unit_to_molar={
-            unit: format(multiplier, ".12g") for unit, multiplier in _UNIT_DISPLAY_TO_MOLAR.items()
-        },
+        unit_to_molar=SERIALIZED_ACTIVITY_UNIT_TO_MOLAR,
         rdkit_version=rdBase.rdkitVersion,
         descriptor_definitions=DESCRIPTOR_DEFINITIONS,
         normalized_config=config.model_dump(mode="json"),
