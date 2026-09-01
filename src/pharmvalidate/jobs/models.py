@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 from pathlib import PurePath
@@ -21,6 +23,7 @@ RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 class ConformerBatchErrorCode(str, Enum):
     CHECKPOINT_MISMATCH = "CHECKPOINT_MISMATCH"
+    EXPORT_BACKEND_UNAVAILABLE = "EXPORT_BACKEND_UNAVAILABLE"
     IO_ERROR = "IO_ERROR"
     SHARD_VALIDATION_ERROR = "SHARD_VALIDATION_ERROR"
     UNSAFE_IDENTIFIER = "UNSAFE_IDENTIFIER"
@@ -47,6 +50,15 @@ class ConformerBatchCheckpointMismatchError(ConformerBatchError):
 class ConformerBatchIOError(ConformerBatchError):
     def __init__(self, message: str, *, details: Mapping[str, object] | None = None) -> None:
         super().__init__(ConformerBatchErrorCode.IO_ERROR, message, details=details)
+
+
+class ConformerBatchExportBackendError(ConformerBatchError):
+    def __init__(self, message: str, *, details: Mapping[str, object] | None = None) -> None:
+        super().__init__(
+            ConformerBatchErrorCode.EXPORT_BACKEND_UNAVAILABLE,
+            message,
+            details=details,
+        )
 
 
 class ConformerBatchShardValidationError(ConformerBatchError):
@@ -82,9 +94,19 @@ def require_safe_relative_locator(value: str, *, field_name: str) -> str:
     return normalized
 
 
+def sanitize_parent_prefix(value: str) -> str:
+    require_safe_identifier(value, field_name="parent_record.user_id")
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", value.strip()).strip("_")
+    if not normalized:
+        raise ValueError("parent_record.user_id does not contain any canonical identifier text.")
+    return normalized
+
+
 class ConformerVariantInput(FrozenDomainModel):
     microspecies_record: MicrospeciesRecord
     stereoisomer_record: StereoisomerRecord
+    microspecies_index: int
+    stereoisomer_index: int
     structure_block: str
 
     @field_validator("structure_block")
@@ -92,6 +114,13 @@ class ConformerVariantInput(FrozenDomainModel):
     def _validate_structure_block(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("structure_block must be non-empty.")
+        return value
+
+    @field_validator("microspecies_index", "stereoisomer_index")
+    @classmethod
+    def _validate_positive_index(cls, value: int) -> int:
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("Variant indices must be positive integers.")
         return value
 
     @model_validator(mode="after")
@@ -110,6 +139,14 @@ class ConformerVariantInput(FrozenDomainModel):
             )
         return self
 
+    def canonical_microspecies_id(self, parent_prefix: str) -> str:
+        return f"{parent_prefix}__ms{self.microspecies_index:02d}"
+
+    def canonical_stereoisomer_id(self, parent_prefix: str) -> str:
+        return (
+            f"{parent_prefix}__ms{self.microspecies_index:02d}" f"__st{self.stereoisomer_index:02d}"
+        )
+
     @classmethod
     def from_structure(
         cls,
@@ -117,9 +154,11 @@ class ConformerVariantInput(FrozenDomainModel):
         parent_uuid: UUID,
         microspecies_uuid: UUID,
         microspecies_id: str,
+        microspecies_index: int,
         formal_charge: int,
         stereoisomer_uuid: UUID,
         stereoisomer_id: str,
+        stereoisomer_index: int,
         molecule: Mol,
     ) -> ConformerVariantInput:
         return cls(
@@ -134,6 +173,8 @@ class ConformerVariantInput(FrozenDomainModel):
                 parent_uuid=microspecies_uuid,
                 user_id=stereoisomer_id,
             ),
+            microspecies_index=microspecies_index,
+            stereoisomer_index=stereoisomer_index,
             structure_block=Chem.MolToMolBlock(Chem.Mol(molecule)),
         )
 
@@ -151,22 +192,54 @@ class ConformerBatchParent(FrozenDomainModel):
 
     @model_validator(mode="after")
     def _validate_parent(self) -> ConformerBatchParent:
-        require_safe_identifier(self.parent_record.user_id, field_name="parent_record.user_id")
+        parent_prefix = sanitize_parent_prefix(self.parent_record.user_id)
         if not self.variants:
             raise ValueError("variants must contain at least one entry.")
 
-        seen_microspecies: set[UUID] = set()
         seen_stereoisomers: set[UUID] = set()
+        seen_index_pairs: set[tuple[int, int]] = set()
+        microspecies_by_index: dict[int, UUID] = {}
+        microspecies_index_by_uuid: dict[UUID, int] = {}
+        canonical_stereoisomer_ids: set[str] = set()
         for variant in self.variants:
             if variant.microspecies_record.parent_uuid != self.parent_record.uuid:
                 raise ValueError("Microspecies parent_uuid must reference parent_record.uuid.")
-            if variant.microspecies_record.uuid in seen_microspecies:
-                raise ValueError("Duplicate microspecies UUID in parent batch.")
             if variant.stereoisomer_record.uuid in seen_stereoisomers:
                 raise ValueError("Duplicate stereoisomer UUID in parent batch.")
-            seen_microspecies.add(variant.microspecies_record.uuid)
+            index_pair = (variant.microspecies_index, variant.stereoisomer_index)
+            if index_pair in seen_index_pairs:
+                raise ValueError("Duplicate microspecies/stereoisomer index pair in parent batch.")
+            seen_index_pairs.add(index_pair)
+            existing_index = microspecies_index_by_uuid.get(variant.microspecies_record.uuid)
+            if existing_index is None:
+                microspecies_index_by_uuid[variant.microspecies_record.uuid] = (
+                    variant.microspecies_index
+                )
+            elif existing_index != variant.microspecies_index:
+                raise ValueError(
+                    "Variants that share a microspecies UUID must also share "
+                    "the same microspecies index."
+                )
+            existing_microspecies_uuid = microspecies_by_index.get(variant.microspecies_index)
+            if existing_microspecies_uuid is None:
+                microspecies_by_index[variant.microspecies_index] = variant.microspecies_record.uuid
+            elif existing_microspecies_uuid != variant.microspecies_record.uuid:
+                raise ValueError(
+                    "Variants that share a microspecies_index must also share "
+                    "the same microspecies UUID."
+                )
+            canonical_stereoisomer_id = variant.canonical_stereoisomer_id(parent_prefix)
+            if canonical_stereoisomer_id in canonical_stereoisomer_ids:
+                raise ValueError(
+                    "Canonical stereoisomer IDs must be unique within one parent batch."
+                )
+            canonical_stereoisomer_ids.add(canonical_stereoisomer_id)
             seen_stereoisomers.add(variant.stereoisomer_record.uuid)
         return self
+
+    @property
+    def canonical_parent_id(self) -> str:
+        return sanitize_parent_prefix(self.parent_record.user_id)
 
     @classmethod
     def from_structure(
@@ -175,9 +248,11 @@ class ConformerBatchParent(FrozenDomainModel):
         parent_record: MoleculeRecord,
         microspecies_uuid: UUID,
         microspecies_id: str,
+        microspecies_index: int,
         formal_charge: int,
         stereoisomer_uuid: UUID,
         stereoisomer_id: str,
+        stereoisomer_index: int,
         molecule: Mol,
     ) -> ConformerBatchParent:
         return cls(
@@ -187,9 +262,11 @@ class ConformerBatchParent(FrozenDomainModel):
                     parent_uuid=parent_record.uuid,
                     microspecies_uuid=microspecies_uuid,
                     microspecies_id=microspecies_id,
+                    microspecies_index=microspecies_index,
                     formal_charge=formal_charge,
                     stereoisomer_uuid=stereoisomer_uuid,
                     stereoisomer_id=stereoisomer_id,
+                    stereoisomer_index=stereoisomer_index,
                     molecule=molecule,
                 ),
             ),
@@ -211,6 +288,15 @@ class ConformerManifestRow(FrozenDomainModel):
     delta_energy_kcal_mol: float | None = None
     minimizer: str | None = None
     seed: int
+
+    @field_validator("energy_kcal_mol", "delta_energy_kcal_mol")
+    @classmethod
+    def _validate_optional_finite_float(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if not math.isfinite(value):
+            raise ValueError("Optional energy values must be finite JSON-safe numbers.")
+        return float(value)
 
     @model_validator(mode="after")
     def _validate_identifiers(self) -> ConformerManifestRow:
@@ -290,6 +376,7 @@ __all__ = [
     "ConformerBatchConfig",
     "ConformerBatchError",
     "ConformerBatchErrorCode",
+    "ConformerBatchExportBackendError",
     "ConformerBatchIOError",
     "ConformerBatchParent",
     "ConformerBatchResult",
@@ -299,4 +386,5 @@ __all__ = [
     "RISKY_FORMULA_PREFIXES",
     "require_safe_identifier",
     "require_safe_relative_locator",
+    "sanitize_parent_prefix",
 ]

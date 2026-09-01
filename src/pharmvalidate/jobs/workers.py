@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 import os
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid5
@@ -19,6 +21,7 @@ from pharmvalidate.jobs.models import (
     RISKY_FORMULA_PREFIXES,
     ConformerBatchCheckpoint,
     ConformerBatchConfig,
+    ConformerBatchExportBackendError,
     ConformerBatchIOError,
     ConformerBatchParent,
     ConformerBatchResult,
@@ -73,8 +76,8 @@ def run_conformer_batch(
     cancellation_token: CancellationToken,
 ) -> ConformerBatchResult:
     record_list = _normalize_records(records)
+    _preflight_export_backends(config)
     output_root = Path(output_dir).resolve()
-    output_root.mkdir(parents=True, exist_ok=True)
     checkpoint_path = Path(checkpoint).resolve()
 
     checkpoint_state = checkpoint_module.build_conformer_batch_checkpoint(
@@ -89,8 +92,14 @@ def run_conformer_batch(
             records=record_list,
             config=config,
         )
-        _validate_completed_shards(record_list, checkpoint_state, output_root)
+        _validate_completed_shards(
+            record_list,
+            checkpoint_state,
+            output_root,
+            master_seed=config.conformer_config.master_seed,
+        )
 
+    output_root.mkdir(parents=True, exist_ok=True)
     total_conformer_count = _rebuild_derived_artifacts(
         record_list,
         checkpoint_state,
@@ -151,26 +160,46 @@ def _normalize_records(
 ) -> tuple[ConformerBatchParent, ...]:
     normalized = tuple(records)
     seen_parent_uuids: set[UUID] = set()
+    seen_parent_ids: set[str] = set()
     for parent in normalized:
         if parent.parent_record.uuid in seen_parent_uuids:
             raise ValueError("Parent UUIDs must be unique within one conformer batch.")
+        if parent.canonical_parent_id in seen_parent_ids:
+            raise ValueError("Canonical parent IDs must be unique within one conformer batch.")
         seen_parent_uuids.add(parent.parent_record.uuid)
+        seen_parent_ids.add(parent.canonical_parent_id)
     return normalized
+
+
+def _preflight_export_backends(config: ConformerBatchConfig) -> None:
+    if config.write_mol2 and not callable(getattr(Chem, "MolToMol2Block", None)):
+        raise ConformerBatchExportBackendError(
+            "This RDKit build does not provide MOL2 export support.",
+            details={"export_format": "mol2"},
+        )
 
 
 def _validate_completed_shards(
     records: tuple[ConformerBatchParent, ...],
     checkpoint_state: ConformerBatchCheckpoint,
     output_root: Path,
+    *,
+    master_seed: int,
 ) -> None:
-    known_parent_uuids = {parent.parent_record.uuid for parent in records}
+    expected_parents = {parent.parent_record.uuid: parent for parent in records}
     for parent_uuid in checkpoint_state.completed_parent_uuids:
-        if parent_uuid not in known_parent_uuids:
+        expected_parent = expected_parents.get(parent_uuid)
+        if expected_parent is None:
             raise ConformerBatchShardValidationError(
                 "Checkpoint references a parent UUID that is not present in the current batch.",
                 details={"parent_uuid": str(parent_uuid)},
             )
-        _read_validated_shard(_shard_path(output_root, parent_uuid))
+        _read_validated_shard(
+            _shard_path(output_root, parent_uuid),
+            expected_parent=expected_parent,
+            master_seed=master_seed,
+            expected_shard_path=None,
+        )
 
 
 def _write_parent_shard(
@@ -202,7 +231,12 @@ def _write_parent_shard(
             writer.write(record)
         writer.close()
         _fsync_file(temp_path)
-        _read_validated_shard(temp_path)
+        _read_validated_shard(
+            temp_path,
+            expected_parent=parent,
+            master_seed=config.conformer_config.master_seed,
+            expected_shard_path=shard_path,
+        )
         temp_path.replace(shard_path)
     except OSError as exc:
         temp_path.unlink(missing_ok=True)
@@ -220,8 +254,9 @@ def _build_parent_records(parent: ConformerBatchParent, config: ConformerBatchCo
     parent_config = config.conformer_config.model_copy(update={"master_seed": seed})
     shard_record_index = 0
     records: list[Mol] = []
+    parent_prefix = parent.canonical_parent_id
 
-    for variant in parent.variants:
+    for variant in _sorted_variants(parent):
         base_molecule = _load_variant_molecule(variant.structure_block)
         result = generate_conformers(base_molecule, parent_config)
         ensemble = result.molecule
@@ -235,7 +270,8 @@ def _build_parent_records(parent: ConformerBatchParent, config: ConformerBatchCo
         deltas = result.delta_energy_kcal_mol or ()
         for conformer_index, conformer_id in enumerate(result.conformer_ids, start=1):
             shard_record_index += 1
-            user_conformer_id = f"{variant.stereoisomer_record.user_id}__conf{conformer_index:04d}"
+            canonical_stereoisomer_id = variant.canonical_stereoisomer_id(parent_prefix)
+            user_conformer_id = f"{canonical_stereoisomer_id}__conf{conformer_index:04d}"
             conformer_uuid = uuid5(
                 _CONFORMER_UUID_NAMESPACE,
                 f"{variant.stereoisomer_record.uuid}:{conformer_index}",
@@ -264,6 +300,7 @@ def _build_parent_records(parent: ConformerBatchParent, config: ConformerBatchCo
                     conformer_id=conformer_id,
                     parent=parent,
                     variant=variant,
+                    parent_prefix=parent_prefix,
                     conformer_record=conformer_record,
                     minimizer=result.minimization_method or "none",
                     seed=seed,
@@ -279,6 +316,7 @@ def _build_sdf_record(
     conformer_id: int,
     parent: ConformerBatchParent,
     variant,
+    parent_prefix: str,
     conformer_record: ConformerRecord,
     minimizer: str,
     seed: int,
@@ -287,11 +325,11 @@ def _build_sdf_record(
     molecule.RemoveAllConformers()
     molecule.AddConformer(Chem.Conformer(ensemble.GetConformer(conformer_id)), assignId=True)
     molecule.SetProp("PARENT_UUID", str(parent.parent_record.uuid))
-    molecule.SetProp("PARENT_ID", parent.parent_record.user_id)
+    molecule.SetProp("PARENT_ID", parent_prefix)
     molecule.SetProp("MICROSPECIES_UUID", str(variant.microspecies_record.uuid))
-    molecule.SetProp("MICROSPECIES_ID", variant.microspecies_record.user_id)
+    molecule.SetProp("MICROSPECIES_ID", variant.canonical_microspecies_id(parent_prefix))
     molecule.SetProp("STEREOISOMER_UUID", str(variant.stereoisomer_record.uuid))
-    molecule.SetProp("STEREOISOMER_ID", variant.stereoisomer_record.user_id)
+    molecule.SetProp("STEREOISOMER_ID", variant.canonical_stereoisomer_id(parent_prefix))
     molecule.SetProp("CONFORMER_UUID", str(conformer_record.uuid))
     molecule.SetProp("CONFORMER_ID", conformer_record.user_id)
     molecule.SetProp("COORDINATES_LOCATOR", conformer_record.coordinates_locator)
@@ -333,7 +371,12 @@ def _rebuild_derived_artifacts(
         if parent.parent_record.uuid not in completed:
             continue
         shard_path = _shard_path(output_root, parent.parent_record.uuid)
-        molecules = _read_validated_shard(shard_path)
+        molecules = _read_validated_shard(
+            shard_path,
+            expected_parent=parent,
+            master_seed=config.conformer_config.master_seed,
+            expected_shard_path=None,
+        )
         ensemble_chunks.append(_read_text_file(shard_path))
         for molecule in molecules:
             manifest_rows.append(
@@ -379,12 +422,18 @@ def _manifest_row_from_molecule(
         if not value:
             return None
         try:
-            return float(value)
+            parsed = float(value)
         except ValueError as exc:
             raise ConformerBatchShardValidationError(
                 f"Shard record contains an invalid float in '{property_name}'.",
                 details={"property": property_name, "value": value},
             ) from exc
+        if not math.isfinite(parsed):
+            raise ConformerBatchShardValidationError(
+                f"Shard record contains a non-finite float in '{property_name}'.",
+                details={"property": property_name, "value": value},
+            )
+        return parsed
 
     try:
         return ConformerManifestRow(
@@ -410,7 +459,13 @@ def _manifest_row_from_molecule(
         ) from exc
 
 
-def _read_validated_shard(path: Path) -> list[Mol]:
+def _read_validated_shard(
+    path: Path,
+    *,
+    expected_parent: ConformerBatchParent,
+    master_seed: int,
+    expected_shard_path: Path | None,
+) -> list[Mol]:
     shard_path = path.resolve()
     if not shard_path.exists():
         raise ConformerBatchShardValidationError(
@@ -424,6 +479,15 @@ def _read_validated_shard(path: Path) -> list[Mol]:
             f"Completed shard '{shard_path}' is corrupt or unreadable.",
             details={"path": str(shard_path)},
         )
+    _validate_shard_identity(
+        shard_path,
+        cast(list[Mol], molecules),
+        expected_parent=expected_parent,
+        master_seed=master_seed,
+        expected_shard_path=(
+            expected_shard_path.resolve() if expected_shard_path is not None else None
+        ),
+    )
     validated: list[Mol] = []
     for molecule in molecules:
         assert molecule is not None
@@ -502,8 +566,11 @@ def _sanitize_spreadsheet_cell(value: object) -> object:
 
 def _mol_to_mol2_block(molecule: Mol) -> str:
     mol_to_mol2_block = getattr(Chem, "MolToMol2Block", None)
-    if mol_to_mol2_block is None:
-        raise ConformerBatchIOError("This RDKit build does not provide MOL2 export support.")
+    if not callable(mol_to_mol2_block):
+        raise ConformerBatchExportBackendError(
+            "This RDKit build does not provide MOL2 export support.",
+            details={"export_format": "mol2"},
+        )
     return str(mol_to_mol2_block(molecule))
 
 
@@ -536,6 +603,141 @@ def _output_path(output_root: Path, filename: str) -> Path:
 
 def _shard_path(output_root: Path, parent_uuid: UUID) -> Path:
     return _output_path(output_root, f"{_SHARD_DIRNAME}/{parent_uuid}.sdf")
+
+
+def _sorted_variants(parent: ConformerBatchParent):
+    return tuple(
+        sorted(
+            parent.variants,
+            key=lambda variant: (variant.microspecies_index, variant.stereoisomer_index),
+        )
+    )
+
+
+def _validate_shard_identity(
+    shard_path: Path,
+    molecules: list[Mol],
+    *,
+    expected_parent: ConformerBatchParent,
+    master_seed: int,
+    expected_shard_path: Path | None,
+) -> None:
+    shard_identity_path = expected_shard_path or shard_path
+    parent_prefix = expected_parent.canonical_parent_id
+    expected_relative_prefix = f"{_SHARD_DIRNAME}/{expected_parent.parent_record.uuid}.sdf"
+    variant_by_stereoisomer_uuid = {
+        variant.stereoisomer_record.uuid: variant for variant in expected_parent.variants
+    }
+    conformer_counts_by_stereoisomer: defaultdict[UUID, int] = defaultdict(int)
+
+    if shard_identity_path.stem != str(expected_parent.parent_record.uuid):
+        raise ConformerBatchShardValidationError(
+            "Shard filename does not match the expected parent UUID.",
+            details={
+                "path": str(shard_identity_path),
+                "expected_parent_uuid": str(expected_parent.parent_record.uuid),
+            },
+        )
+
+    for record_index, molecule in enumerate(molecules, start=1):
+        observed_parent_uuid = _required_prop(molecule, "PARENT_UUID", shard_path)
+        if observed_parent_uuid != str(expected_parent.parent_record.uuid):
+            raise ConformerBatchShardValidationError(
+                "Shard record parent UUID does not match the expected parent.",
+                details={
+                    "path": str(shard_path),
+                    "expected_parent_uuid": str(expected_parent.parent_record.uuid),
+                    "observed_parent_uuid": observed_parent_uuid,
+                },
+            )
+        if _required_prop(molecule, "PARENT_ID", shard_path) != parent_prefix:
+            raise ConformerBatchShardValidationError(
+                "Shard record parent ID does not match the canonical parent prefix.",
+                details={"path": str(shard_path), "expected_parent_id": parent_prefix},
+            )
+        try:
+            stereoisomer_uuid = UUID(_required_prop(molecule, "STEREOISOMER_UUID", shard_path))
+        except ValueError as exc:
+            raise ConformerBatchShardValidationError(
+                "Shard record stereoisomer UUID is invalid.",
+                details={"path": str(shard_path)},
+            ) from exc
+        variant = variant_by_stereoisomer_uuid.get(stereoisomer_uuid)
+        if variant is None:
+            raise ConformerBatchShardValidationError(
+                "Shard record stereoisomer UUID is not part of the expected parent batch.",
+                details={"path": str(shard_path), "stereoisomer_uuid": str(stereoisomer_uuid)},
+            )
+        if _required_prop(molecule, "MICROSPECIES_UUID", shard_path) != str(
+            variant.microspecies_record.uuid
+        ):
+            raise ConformerBatchShardValidationError(
+                "Shard record microspecies UUID does not match the expected variant.",
+                details={"path": str(shard_path), "stereoisomer_uuid": str(stereoisomer_uuid)},
+            )
+        expected_microspecies_id = variant.canonical_microspecies_id(parent_prefix)
+        if _required_prop(molecule, "MICROSPECIES_ID", shard_path) != expected_microspecies_id:
+            raise ConformerBatchShardValidationError(
+                "Shard record microspecies ID is not canonical for the expected variant.",
+                details={
+                    "path": str(shard_path),
+                    "expected_microspecies_id": expected_microspecies_id,
+                },
+            )
+        expected_stereoisomer_id = variant.canonical_stereoisomer_id(parent_prefix)
+        if _required_prop(molecule, "STEREOISOMER_ID", shard_path) != expected_stereoisomer_id:
+            raise ConformerBatchShardValidationError(
+                "Shard record stereoisomer ID is not canonical for the expected variant.",
+                details={
+                    "path": str(shard_path),
+                    "expected_stereoisomer_id": expected_stereoisomer_id,
+                },
+            )
+        observed_locator = _required_prop(molecule, "COORDINATES_LOCATOR", shard_path)
+        expected_locator = f"{expected_relative_prefix}#record={record_index}"
+        if observed_locator != expected_locator:
+            raise ConformerBatchShardValidationError(
+                "Shard record coordinates locator does not match the canonical shard path.",
+                details={"path": str(shard_path), "expected_locator": expected_locator},
+            )
+        observed_seed = _required_prop(molecule, "SEED", shard_path)
+        expected_seed = _derive_parent_seed(master_seed, expected_parent.parent_record.uuid)
+        if observed_seed != str(expected_seed):
+            raise ConformerBatchShardValidationError(
+                "Shard record seed does not match the deterministic parent seed.",
+                details={"path": str(shard_path), "expected_seed": expected_seed},
+            )
+        conformer_counts_by_stereoisomer[stereoisomer_uuid] += 1
+        conformer_index = conformer_counts_by_stereoisomer[stereoisomer_uuid]
+        expected_conformer_id = f"{expected_stereoisomer_id}__conf{conformer_index:04d}"
+        if _required_prop(molecule, "CONFORMER_ID", shard_path) != expected_conformer_id:
+            raise ConformerBatchShardValidationError(
+                "Shard record conformer ID is not canonical for the expected variant.",
+                details={"path": str(shard_path), "expected_conformer_id": expected_conformer_id},
+            )
+        expected_conformer_uuid = str(
+            uuid5(
+                _CONFORMER_UUID_NAMESPACE,
+                f"{variant.stereoisomer_record.uuid}:{conformer_index}",
+            )
+        )
+        if _required_prop(molecule, "CONFORMER_UUID", shard_path) != expected_conformer_uuid:
+            raise ConformerBatchShardValidationError(
+                "Shard record conformer UUID does not match the deterministic canonical value.",
+                details={
+                    "path": str(shard_path),
+                    "expected_conformer_uuid": expected_conformer_uuid,
+                },
+            )
+
+
+def _required_prop(molecule: Mol, property_name: str, shard_path: Path) -> str:
+    if not molecule.HasProp(property_name):
+        raise ConformerBatchShardValidationError(
+            f"Shard record is missing required property '{property_name}'.",
+            details={"path": str(shard_path), "property": property_name},
+        )
+    return molecule.GetProp(property_name)
 
 
 __all__ = ["run_conformer_batch"]
