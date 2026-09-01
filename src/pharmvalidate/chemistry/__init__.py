@@ -16,6 +16,11 @@ from .conversion import (
     convert_file_to_smiles,
     convert_to_smiles,
 )
+from .coverage import (
+    ConformerCoverageResult,
+    ConformerCoverageThresholdSummary,
+    analyze_conformer_coverage,
+)
 from .io import (
     ChemistryInputError,
     EmptyInputFileError,
@@ -41,6 +46,8 @@ from .stereochemistry import count_defined_stereocenters, has_defined_stereochem
 
 __all__ = [
     "ChemistryInputError",
+    "ConformerCoverageResult",
+    "ConformerCoverageThresholdSummary",
     "ConformerGenerationConfig",
     "ConformerGenerationError",
     "ConformerGenerationErrorCode",
@@ -67,6 +74,7 @@ __all__ = [
     "SourceFormat",
     "SourceLocator",
     "UnsupportedFormatError",
+    "analyze_conformer_coverage",
     "convert_file_to_smiles",
     "convert_to_smiles",
     "count_defined_stereocenters",
