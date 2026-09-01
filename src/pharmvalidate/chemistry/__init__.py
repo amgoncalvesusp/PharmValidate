@@ -3,6 +3,7 @@ from .conversion import (
     ConversionConfidence,
     ConversionOutcome,
     ConversionResult,
+    CuratedBondOrderTemplate,
     convert_file_to_smiles,
     convert_to_smiles,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "ConversionConfidence",
     "ConversionOutcome",
     "ConversionResult",
+    "CuratedBondOrderTemplate",
     "EmptyInputFileError",
     "InputLimitExceededError",
     "MoleculeParseBatch",

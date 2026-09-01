@@ -59,6 +59,7 @@ class ParsedMolecule(FrozenDomainModel):
     source_properties: Mapping[str, object] = Field(default_factory=dict)
     structure_block: str
     atom_count: int
+    heavy_atom_count: int
     formal_charge: int
     defined_stereocenter_count: int
 
@@ -291,9 +292,10 @@ def _parse_structure_block(
         path=path,
         index=record_index,
     )
-    working_molecule = Chem.RemoveHs(Chem.Mol(molecule))
+    working_molecule = Chem.Mol(molecule)
     canonical_smiles = Chem.MolToSmiles(working_molecule, canonical=True, isomericSmiles=False)
     isomeric_smiles = Chem.MolToSmiles(working_molecule, canonical=True, isomericSmiles=True)
+    heavy_atom_count = Chem.RemoveHs(Chem.Mol(working_molecule)).GetNumAtoms()
 
     return ParseOutcome(
         source_locator=hydrated_locator,
@@ -309,6 +311,7 @@ def _parse_structure_block(
             source_properties=properties,
             structure_block=structure_block,
             atom_count=working_molecule.GetNumAtoms(),
+            heavy_atom_count=heavy_atom_count,
             formal_charge=sum(atom.GetFormalCharge() for atom in working_molecule.GetAtoms()),
             defined_stereocenter_count=count_defined_stereocenters(working_molecule),
         ),
