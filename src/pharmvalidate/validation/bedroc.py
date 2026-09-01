@@ -132,7 +132,7 @@ def _bedroc_from_ranks(database_size: int, active_ranks: tuple[int, ...], alpha:
         return 0.0
     if active_count == database_size:
         return 1.0
-    if alpha < 1e-4:
+    if _requires_decimal_normalization(database_size, active_count, alpha):
         return _bedroc_decimal(database_size, active_ranks, alpha)
     prevalence = active_count / database_size
     one_minus_exp_alpha = -math.expm1(-alpha)
@@ -149,7 +149,15 @@ def _bedroc_from_ranks(database_size: int, active_ranks: tuple[int, ...], alpha:
 
 def _bedroc_decimal(database_size: int, active_ranks: tuple[int, ...], alpha: float) -> float:
     alpha_decimal = Decimal(str(alpha))
-    precision = max(80, -alpha_decimal.adjusted() + 80)
+    decoy_count = database_size - len(active_ranks)
+    with localcontext() as context:
+        context.prec = 50
+        normalization_gap = alpha_decimal * Decimal(decoy_count) / Decimal(database_size)
+    precision = max(
+        80,
+        -alpha_decimal.adjusted() + 80,
+        -normalization_gap.adjusted() + 80,
+    )
     with localcontext() as context:
         context.prec = precision
         database = Decimal(database_size)
@@ -167,6 +175,15 @@ def _bedroc_decimal(database_size: int, active_ranks: tuple[int, ...], alpha: fl
         rie_min = rie_max * (-alpha_decimal * (Decimal(1) - prevalence)).exp()
         value = (rie - rie_min) / (rie_max - rie_min)
     return min(1.0, max(0.0, float(value)))
+
+
+def _requires_decimal_normalization(
+    database_size: int,
+    active_count: int,
+    alpha: float,
+) -> bool:
+    decoy_fraction = (database_size - active_count) / database_size
+    return alpha < 1e-4 or alpha * decoy_fraction < 1e-4
 
 
 def _validate_alpha(value: object) -> float:

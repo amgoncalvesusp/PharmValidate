@@ -178,6 +178,8 @@ def _validated_counts(
         raise ValueError("The selected count must be within [1, D].")
     if not 0 <= selected_actives <= min(selected, actives):
         raise ValueError("The selected active count must be within [0, min(Ht, A)].")
+    if selected - selected_actives > database - actives:
+        raise ValueError("The selected decoy count cannot exceed the available decoy count.")
     return values
 
 

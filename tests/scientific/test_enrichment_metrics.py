@@ -168,6 +168,20 @@ def test_bedroc_handles_registry_edge_classes_and_extreme_positive_alpha() -> No
     assert 0.0 <= very_large.value <= 1.0
 
 
+def test_bedroc_uses_stable_normalization_for_high_prevalence() -> None:
+    database_size = 1000
+    active_ranks = tuple(rank for rank in range(1, database_size + 1) if rank != 501)
+
+    # Independently evaluated from the frozen registry formula with Decimal(100).
+    expected = 0.5017492445716571
+
+    from pharmvalidate.validation.bedroc import _bedroc_from_ranks
+
+    assert _bedroc_from_ranks(database_size, active_ranks, 0.01) == pytest.approx(
+        expected, abs=1e-15
+    )
+
+
 def test_bedroc_keeps_completed_no_hits_at_deterministic_worst_ranks() -> None:
     data = _input(
         [0, 1, 1, 0],
@@ -231,6 +245,15 @@ def test_count_metrics_reject_booleans_and_impossible_domains() -> None:
         calculate_pharmacophore_metrics(3, 3, 2, 2)
     with pytest.raises(ValueError, match="selected"):
         calculate_pharmacophore_metrics(10, 3, 2, 3)
+    with pytest.raises(ValueError, match="selected decoy"):
+        calculate_pharmacophore_metrics(10, 3, 9, 1)
+
+
+def test_count_metrics_accept_exact_available_decoy_boundary() -> None:
+    result = calculate_pharmacophore_metrics(10, 3, 9, 2)
+
+    assert result.selected_count - result.selected_active_count == 7
+    assert result.gh_score == 0.0
 
 
 def test_persisted_metric_results_reject_forgery_and_model_copy_bypass() -> None:
