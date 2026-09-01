@@ -26,6 +26,7 @@ MinimizationMode = Literal["auto", "mmff94s", "mmff94", "uff", "none"]
 ResolvedMinimizationMethod = Literal["mmff94s", "mmff94", "uff", "none"]
 
 _RDKIT_SEED_MAX = 2**31 - 1
+RDKIT_SEED_MAX = _RDKIT_SEED_MAX
 
 
 class ConformerGenerationErrorCode(str, Enum):
@@ -642,5 +643,6 @@ __all__ = [
     "ConformerGenerationResult",
     "ConformerGenerationWarning",
     "ConformerWarningCode",
+    "RDKIT_SEED_MAX",
     "generate_conformers",
 ]
