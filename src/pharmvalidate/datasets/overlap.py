@@ -11,7 +11,7 @@ from rdkit import Chem, rdBase
 from pharmvalidate.domain.datasets import DatasetAuditResult, DatasetMappingResult, DatasetRow
 from pharmvalidate.domain.ids import FrozenDomainModel
 
-from .overlap_validation import validate_issue_evidence
+from .overlap_validation import validate_issue_evidence, validate_overlap_evidence
 
 
 class OverlapStatus(str, Enum):
@@ -266,6 +266,12 @@ class OverlapResult(FrozenDomainModel):
 
     @model_validator(mode="after")
     def _consistent_status(self) -> OverlapResult:
+        development_row_numbers = [record.source_row_number for record in self.development_records]
+        validation_row_numbers = [record.source_row_number for record in self.validation_records]
+        if len(development_row_numbers) != len(set(development_row_numbers)):
+            raise ValueError("development_records source rows must be unique.")
+        if len(validation_row_numbers) != len(set(validation_row_numbers)):
+            raise ValueError("validation_records source rows must be unique.")
         development_ids = {
             record.molecule_id
             for record in self.development_records
@@ -339,6 +345,7 @@ class OverlapResult(FrozenDomainModel):
             evidence.canonical_structure for evidence in self.structure_evidence
         ):
             raise ValueError("Structure intersections and evidence must agree.")
+        validate_overlap_evidence(self)
         for evidence in self.id_evidence:
             if any(
                 record not in self.development_records for record in evidence.development_records
@@ -372,6 +379,8 @@ def detect_development_overlap(
 
     development_rows = _rows(development)
     validation_rows = _rows(validation)
+    _require_unique_source_rows(development_rows, "development")
+    _require_unique_source_rows(validation_rows, "validation")
     development_evidence, development_issues, development_incomplete = _prepare(
         development_rows, "development"
     )
@@ -506,6 +515,15 @@ def _rows(
             key=lambda row: (row.molecule_id or "", row.structure or "", row.source_row_number),
         )
     )
+
+
+def _require_unique_source_rows(
+    rows: tuple[DatasetRow, ...],
+    dataset: Literal["development", "validation"],
+) -> None:
+    row_numbers = [row.source_row_number for row in rows]
+    if len(row_numbers) != len(set(row_numbers)):
+        raise ValueError(f"{dataset} source_row_number values must be unique.")
 
 
 def _prepare(

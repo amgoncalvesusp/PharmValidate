@@ -22,6 +22,41 @@ IssueSignature = tuple[
 ]
 
 
+def validate_overlap_evidence(result: OverlapResult) -> None:
+    from .overlap import (
+        IdOverlapEvidence,
+        StructureOverlapEvidence,
+        _group_by_id,
+        _group_by_structure,
+    )
+
+    development_ids = _group_by_id(result.development_records)
+    validation_ids = _group_by_id(result.validation_records)
+    expected_ids = tuple(
+        IdOverlapEvidence(
+            molecule_id=molecule_id,
+            development_records=development_ids[molecule_id],
+            validation_records=validation_ids[molecule_id],
+        )
+        for molecule_id in sorted(set(development_ids) & set(validation_ids))
+    )
+    if result.id_evidence != expected_ids:
+        raise ValueError("ID overlap evidence must equal the complete deterministic groups.")
+
+    development_structures = _group_by_structure(result.development_records)
+    validation_structures = _group_by_structure(result.validation_records)
+    expected_structures = tuple(
+        StructureOverlapEvidence(
+            canonical_structure=canonical_structure,
+            development_records=development_structures[canonical_structure],
+            validation_records=validation_structures[canonical_structure],
+        )
+        for canonical_structure in sorted(set(development_structures) & set(validation_structures))
+    )
+    if result.structure_evidence != expected_structures:
+        raise ValueError("Structure overlap evidence must equal the complete deterministic groups.")
+
+
 def validate_issue_evidence(result: OverlapResult) -> None:
     if Counter(_issue_signature(issue) for issue in result.issues) != Counter(
         _expected_issue_signatures(result)
@@ -204,4 +239,4 @@ def _expected_duplicate_signatures(
     return tuple(expected)
 
 
-__all__ = ["validate_issue_evidence"]
+__all__ = ["validate_issue_evidence", "validate_overlap_evidence"]

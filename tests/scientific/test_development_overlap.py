@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 from rdkit import rdBase
 
+import pharmvalidate.datasets as datasets_package
 from pharmvalidate.datasets.overlap import (
     OverlapIssueCode,
     OverlapResult,
@@ -307,3 +308,94 @@ def test_older_rdkit_overlap_artifact_round_trips_without_recalculation(monkeypa
     )
     restored = OverlapResult.model_validate(payload)
     assert restored.provenance.rdkit_version == "2020.09.1"
+
+
+def test_persisted_overlap_evidence_must_equal_complete_deterministic_groups() -> None:
+    result = detect_development_overlap(
+        (
+            _row("same", "CCO", 2),
+            _row("same", "CCO", 3),
+            _row("second", "CCN", 4),
+        ),
+        (
+            _row("same", "OCC", 10),
+            _row("other", "NCC", 11),
+        ),
+    )
+    payload = result.model_dump(mode="json")
+
+    truncated = deepcopy(payload)
+    truncated["id_evidence"][0]["development_records"] = truncated["id_evidence"][0][
+        "development_records"
+    ][:1]
+    duplicated = deepcopy(payload)
+    duplicated["id_evidence"][0]["development_records"].append(
+        deepcopy(duplicated["id_evidence"][0]["development_records"][0])
+    )
+    reordered = deepcopy(payload)
+    reordered["id_evidence"][0]["development_records"].reverse()
+    extra = deepcopy(payload)
+    extra["structure_evidence"][0]["development_records"].append(
+        deepcopy(extra["development_records"][2])
+    )
+    cross_group = deepcopy(payload)
+    cross_group["structure_evidence"][0]["validation_records"] = deepcopy(
+        cross_group["structure_evidence"][1]["validation_records"]
+    )
+    for mutation in (truncated, duplicated, reordered, extra, cross_group):
+        with pytest.raises(ValidationError):
+            OverlapResult.model_validate(mutation)
+
+
+def test_source_row_number_is_unique_per_dataset_but_may_match_across_datasets() -> None:
+    with pytest.raises(ValueError, match="development source_row_number values must be unique"):
+        detect_development_overlap(
+            (_row("a", "CCO", 2), _row("b", "CCN", 2)),
+            (_row("v", "c1ccccc1", 10),),
+        )
+    with pytest.raises(ValueError, match="validation source_row_number values must be unique"):
+        detect_development_overlap(
+            (_row("a", "CCO", 2),),
+            (_row("v1", "CCN", 10), _row("v2", "CCC", 10)),
+        )
+
+    allowed = detect_development_overlap(
+        (_row("dev", "CCO", 2),),
+        (_row("val", "c1ccccc1", 2),),
+    )
+    assert allowed.status is OverlapStatus.INDEPENDENT
+
+
+@pytest.mark.parametrize(
+    ("record_field", "message"),
+    (
+        ("development_records", "development_records source rows must be unique"),
+        ("validation_records", "validation_records source rows must be unique"),
+    ),
+)
+def test_persisted_record_source_rows_are_unique_within_each_dataset(
+    record_field: str,
+    message: str,
+) -> None:
+    result = detect_development_overlap(
+        (_row("a", "CCO", 2), _row("b", "CCN", 3)),
+        (_row("v", "c1ccccc1", 2), _row("w", "C1CCCCC1", 3)),
+    )
+    payload = result.model_dump(mode="json")
+    payload[record_field][1]["source_row_number"] = payload[record_field][0]["source_row_number"]
+    with pytest.raises(ValidationError, match=message):
+        OverlapResult.model_validate(payload)
+
+    assert OverlapResult.model_validate(result.model_dump(mode="json")) == result
+
+
+def test_structure_resolution_is_reexported_from_datasets_package() -> None:
+    assert datasets_package.StructureResolution is type(
+        detect_development_overlap(
+            (_row("dev", "CCO", 2),),
+            (_row("val", "CCN", 10),),
+        )
+        .development_records[0]
+        .structure_resolution
+    )
+    assert "StructureResolution" in datasets_package.__all__

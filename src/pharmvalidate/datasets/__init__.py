@@ -44,6 +44,7 @@ from .overlap import (
     OverlapResult,
     OverlapStatus,
     StructureOverlapEvidence,
+    StructureResolution,
     detect_development_overlap,
 )
 from .templates import (
@@ -89,6 +90,7 @@ __all__ = [
     "OverlapStatus",
     "PropertyDistributionComparison",
     "SelectedDecoy",
+    "StructureResolution",
     "StructureOverlapEvidence",
     "apply_column_mapping",
     "audit_dataset",
