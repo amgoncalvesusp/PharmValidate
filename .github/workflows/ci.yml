@@ -40,8 +40,7 @@ jobs:
         run: uv build
 
       - name: Installed package smoke
-        run: |
-          uv run --no-project --with dist/pharmvalidate-0.1.0-py3-none-any.whl python -c "import pharmvalidate; parts = pharmvalidate.__version__.split('.'); assert len(parts) == 3 and all(part.isdigit() for part in parts); print(pharmvalidate.__version__)"
+        run: uv run python scripts/package_smoke.py
 
       - name: Ruff lint
         run: uv run ruff check .
