@@ -246,37 +246,131 @@ class ConformerCoverageResult(FrozenDomainModel):
             if len(summary.coverage_growth) != self.total_conformers:
                 raise ValueError("each summary coverage_growth must match total_conformers.")
 
-        if self.pairwise_rmsd_matrix is None:
-            return self
-
         if self.approximate:
-            raise ValueError("approximate results cannot persist an exact pairwise_rmsd_matrix.")
+            _validate_approximate_result_contract(self)
+        else:
+            _validate_exact_result_contract(self)
 
-        if len(self.pairwise_rmsd_matrix) != self.total_conformers:
-            raise ValueError("pairwise_rmsd_matrix must be square with total_conformers rows.")
+        if self.pairwise_rmsd_matrix is not None:
+            if len(self.pairwise_rmsd_matrix) != self.total_conformers:
+                raise ValueError("pairwise_rmsd_matrix must be square with total_conformers rows.")
 
-        for row_index, row in enumerate(self.pairwise_rmsd_matrix):
-            if len(row) != self.total_conformers:
-                raise ValueError(
-                    "pairwise_rmsd_matrix must be square with " "total_conformers columns."
-                )
-            if not math.isclose(
-                row[row_index],
-                0.0,
-                rel_tol=0.0,
-                abs_tol=_PAIRWISE_MATRIX_ABS_TOLERANCE,
-            ):
-                raise ValueError("pairwise_rmsd_matrix diagonal must be zero.")
-            for column_index in range(row_index + 1, self.total_conformers):
+            for row_index, row in enumerate(self.pairwise_rmsd_matrix):
+                if len(row) != self.total_conformers:
+                    raise ValueError(
+                        "pairwise_rmsd_matrix must be square with total_conformers columns."
+                    )
                 if not math.isclose(
-                    row[column_index],
-                    self.pairwise_rmsd_matrix[column_index][row_index],
+                    row[row_index],
+                    0.0,
                     rel_tol=0.0,
                     abs_tol=_PAIRWISE_MATRIX_ABS_TOLERANCE,
                 ):
-                    raise ValueError("pairwise_rmsd_matrix must be symmetric within tolerance.")
+                    raise ValueError("pairwise_rmsd_matrix diagonal must be zero.")
+                for column_index in range(row_index + 1, self.total_conformers):
+                    if not math.isclose(
+                        row[column_index],
+                        self.pairwise_rmsd_matrix[column_index][row_index],
+                        rel_tol=0.0,
+                        abs_tol=_PAIRWISE_MATRIX_ABS_TOLERANCE,
+                    ):
+                        raise ValueError("pairwise_rmsd_matrix must be symmetric within tolerance.")
+
+        _validate_metadata_contract(self)
 
         return self
+
+
+def _validate_exact_result_contract(result: ConformerCoverageResult) -> None:
+    if result.method != "exact_pairwise":
+        raise ValueError("exact results must use method='exact_pairwise'.")
+    if result.symmetry_policy != "symmetry_aware_automorphism_search":
+        raise ValueError(
+            "exact results must use symmetry_policy='symmetry_aware_automorphism_search'."
+        )
+    if result.atom_mapping_policy != "symmetry_aware_heavy_atom_automorphism":
+        raise ValueError(
+            "exact results must use atom_mapping_policy="
+            "'symmetry_aware_heavy_atom_automorphism'."
+        )
+
+
+def _validate_approximate_result_contract(result: ConformerCoverageResult) -> None:
+    if result.method != "approximate_streaming_leader":
+        raise ValueError("approximate results must use method='approximate_streaming_leader'.")
+    if result.symmetry_policy != "symmetry_not_claimed":
+        raise ValueError("approximate results must use symmetry_policy='symmetry_not_claimed'.")
+    if result.atom_mapping_policy != "index_aligned_heavy_atom_mapping":
+        raise ValueError(
+            "approximate results must use atom_mapping_policy="
+            "'index_aligned_heavy_atom_mapping'."
+        )
+    if result.pairwise_rmsd_matrix is not None:
+        raise ValueError("approximate results cannot persist an exact pairwise_rmsd_matrix.")
+
+
+def _validate_metadata_contract(result: ConformerCoverageResult) -> None:
+    include_pairwise_matrix = _require_metadata_bool(
+        result.metadata,
+        "include_pairwise_matrix",
+    )
+    max_exact_conformers = _require_metadata_positive_int(
+        result.metadata,
+        "max_exact_conformers",
+    )
+
+    if result.approximate:
+        approximation_seed = _require_metadata_int(result.metadata, "approximation_seed")
+        expected_metadata = _approximate_metadata(
+            total_conformers=result.total_conformers,
+            threshold_count=len(result.thresholds),
+            max_exact_conformers=max_exact_conformers,
+            approximation_seed=approximation_seed,
+            include_pairwise_matrix=include_pairwise_matrix,
+            method=result.method,
+            symmetry_policy=result.symmetry_policy,
+            atom_mapping_policy=result.atom_mapping_policy,
+        )
+        if set(result.metadata) != set(expected_metadata):
+            raise ValueError("metadata must match the approximate-result provenance contract.")
+        if dict(result.metadata) != dict(expected_metadata):
+            raise ValueError("metadata must match the approximate-result provenance contract.")
+        return
+
+    expected_metadata = _exact_metadata(
+        total_conformers=result.total_conformers,
+        threshold_count=len(result.thresholds),
+        max_exact_conformers=max_exact_conformers,
+        include_pairwise_matrix=result.pairwise_rmsd_matrix is not None,
+        method=result.method,
+        symmetry_policy=result.symmetry_policy,
+        atom_mapping_policy=result.atom_mapping_policy,
+    )
+    if set(result.metadata) != set(expected_metadata):
+        raise ValueError("metadata must match the exact-result provenance contract.")
+    if dict(result.metadata) != dict(expected_metadata):
+        raise ValueError("metadata must match the exact-result provenance contract.")
+
+
+def _require_metadata_bool(metadata: Mapping[str, object], key: str) -> bool:
+    value = metadata.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(f"metadata field {key!r} must be a boolean.")
+    return value
+
+
+def _require_metadata_int(metadata: Mapping[str, object], key: str) -> int:
+    value = metadata.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"metadata field {key!r} must be an integer.")
+    return value
+
+
+def _require_metadata_positive_int(metadata: Mapping[str, object], key: str) -> int:
+    value = _require_metadata_int(metadata, key)
+    if value <= 0:
+        raise ValueError(f"metadata field {key!r} must be a positive integer.")
+    return value
 
 
 def analyze_conformer_coverage(

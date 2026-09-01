@@ -81,6 +81,28 @@ def _two_group_ensemble() -> Chem.Mol:
     )
 
 
+def _exact_result_payload() -> dict[str, object]:
+    result = analyze_conformer_coverage(
+        _two_group_ensemble(),
+        [0, 1, 2, 3],
+        [0.10],
+        include_pairwise_matrix=True,
+    )
+    return cast(dict[str, object], json.loads(result.model_dump_json()))
+
+
+def _approximate_result_payload() -> dict[str, object]:
+    result = analyze_conformer_coverage(
+        _two_group_ensemble(),
+        [0, 1, 2, 3],
+        [0.10],
+        include_pairwise_matrix=True,
+        max_exact_conformers=1,
+        approximation_seed=19,
+    )
+    return cast(dict[str, object], json.loads(result.model_dump_json()))
+
+
 def test_conformer_coverage_clusters_two_synthetic_geometry_groups() -> None:
     ensemble = _two_group_ensemble()
 
@@ -346,30 +368,77 @@ def test_conformer_coverage_result_is_json_safe_and_immutable() -> None:
 
 
 def test_conformer_coverage_result_rejects_asymmetric_pairwise_matrix_json() -> None:
-    payload = {
-        "total_conformers": 2,
-        "conformer_ids": [0, 1],
-        "thresholds": [0.1],
-        "heavy_atom_count": 2,
-        "approximate": False,
-        "method": "exact_pairwise",
-        "symmetry_policy": "symmetry_aware_automorphism_search",
-        "atom_selection_policy": "heavy_atoms_only",
-        "atom_mapping_policy": "symmetry_aware_heavy_atom_automorphism",
-        "summaries": [
-            {
-                "threshold": 0.1,
-                "unique_conformers": 1,
-                "cluster_count": 1,
-                "cluster_sizes": [2],
-                "cluster_representative_ids": [0],
-                "largest_cluster_fraction": 1.0,
-                "coverage_growth": [1, 1],
-            }
-        ],
-        "pairwise_rmsd_matrix": [[0.0, 0.1], [0.1001, 0.0]],
-        "metadata": {"matrix_available": True},
-    }
+    payload = _exact_result_payload()
+    pairwise_matrix = cast(list[list[float]], payload["pairwise_rmsd_matrix"])
+    pairwise_matrix[0][1] = 0.1
+    pairwise_matrix[1][0] = 0.1001
 
     with pytest.raises(ValueError, match="pairwise_rmsd_matrix must be symmetric"):
+        ConformerCoverageResult.model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    ("payload_factory", "mutator", "match"),
+    [
+        (
+            _exact_result_payload,
+            lambda payload: payload.__setitem__("approximate", True),
+            "approximate results must use method='approximate_streaming_leader'",
+        ),
+        (
+            _exact_result_payload,
+            lambda payload: payload.__setitem__(
+                "atom_mapping_policy",
+                "index_aligned_heavy_atom_mapping",
+            ),
+            "exact results must use atom_mapping_policy='symmetry_aware_heavy_atom_automorphism'",
+        ),
+        (
+            _exact_result_payload,
+            lambda payload: cast(dict[str, object], payload["metadata"]).__setitem__(
+                "distance_kernel",
+                "rdkit.Chem.rdMolAlign.GetAlignmentTransform",
+            ),
+            "metadata must match the exact-result provenance contract",
+        ),
+        (
+            _approximate_result_payload,
+            lambda payload: payload.__setitem__("method", "exact_pairwise"),
+            "approximate results must use method='approximate_streaming_leader'",
+        ),
+        (
+            _approximate_result_payload,
+            lambda payload: payload.__setitem__(
+                "symmetry_policy",
+                "symmetry_aware_automorphism_search",
+            ),
+            "approximate results must use symmetry_policy='symmetry_not_claimed'",
+        ),
+        (
+            _approximate_result_payload,
+            lambda payload: payload.__setitem__(
+                "pairwise_rmsd_matrix",
+                cast(list[list[float]], _exact_result_payload()["pairwise_rmsd_matrix"]),
+            ),
+            "approximate results cannot persist an exact pairwise_rmsd_matrix",
+        ),
+        (
+            _approximate_result_payload,
+            lambda payload: cast(dict[str, object], payload["metadata"]).__setitem__(
+                "matrix_available",
+                True,
+            ),
+            "metadata must match the approximate-result provenance contract",
+        ),
+    ],
+)
+def test_conformer_coverage_result_rejects_contradictory_persisted_provenance(
+    payload_factory: Any,
+    mutator: Any,
+    match: str,
+) -> None:
+    payload = payload_factory()
+    mutator(payload)
+
+    with pytest.raises(ValueError, match=match):
         ConformerCoverageResult.model_validate_json(json.dumps(payload))
