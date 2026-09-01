@@ -185,17 +185,14 @@ def validate_catalog_contracts(catalog: MetricOracleCatalog) -> None:
         raise ValueError("Oracle dataset IDs do not match the frozen scientific snapshot.")
     for source in catalog.sources:
         if not _source_matches(source, FROZEN_SOURCE_CONTRACTS[source.id]):
-            raise ValueError(f"Oracle source {source.id!r} drifted from the frozen snapshot.")
+            raise ValueError("Oracle source identity drifted from the frozen scientific snapshot.")
     for dataset in catalog.datasets:
         contract = FROZEN_DATASET_CONTRACTS[dataset.id]
         metrics = frozenset((*dataset.expected, *dataset.blocked_metrics))
         if dataset.source_ids != contract.source_ids or metrics != contract.metric_ids:
-            raise ValueError(f"Oracle dataset {dataset.id!r} identity drifted from its contract.")
+            raise ValueError("Oracle dataset identity drifted from its frozen contract.")
         if not _typed_equal(dataset.inputs, contract.inputs):
-            raise ValueError(
-                f"Oracle dataset {dataset.id!r} inputs drifted from the "
-                "frozen scientific snapshot."
-            )
+            raise ValueError("Oracle dataset inputs drifted from the frozen scientific snapshot.")
 
 
 def _source_matches(source: object, contract: FrozenSourceContract) -> bool:

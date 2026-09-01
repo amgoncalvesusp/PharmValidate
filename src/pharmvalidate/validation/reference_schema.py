@@ -10,7 +10,14 @@ from types import MappingProxyType
 from typing import Any, Self
 from urllib.parse import urlparse
 
-from pydantic import Field, ValidationInfo, field_serializer, field_validator, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 
@@ -79,6 +86,13 @@ class OracleSourceKind(str, Enum):
 
 
 class FrozenRegistryModel(FrozenDomainModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
     def model_copy(
         self,
         *,
@@ -377,7 +391,7 @@ class OracleDataset(FrozenRegistryModel):
         for key, item in value.items():
             if not isinstance(item, str):
                 raise ValueError("Blocked oracle reasons must be strings.")
-            normalized[MetricId(key)] = _required_text(item, field_name="blocked reason")
+            normalized[_metric_id(key)] = _required_text(item, field_name="blocked reason")
         return _metric_mapping_proxy(normalized)
 
     @field_validator("blocked_metrics", mode="after")
@@ -422,7 +436,7 @@ class MetricOracleCatalog(FrozenRegistryModel):
     @classmethod
     def _schema(cls, value: str) -> str:
         if value != ORACLE_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported oracle schema version: {value!r}.")
+            raise ValueError("Unsupported oracle schema version.")
         return value
 
     @model_validator(mode="after")
@@ -687,7 +701,7 @@ def _freeze_expected(value: object) -> Mapping[MetricId, object]:
     if not isinstance(value, Mapping):
         raise ValueError("expected must be a mapping.")
     normalized = {
-        MetricId(key): _freeze_numeric(item, field_name="expected") for key, item in value.items()
+        _metric_id(key): _freeze_numeric(item, field_name="expected") for key, item in value.items()
     }
     return _metric_mapping_proxy(normalized)
 
@@ -702,8 +716,19 @@ def _freeze_tolerances(value: object) -> Mapping[MetricId, float]:
         number = float(item)
         if not math.isfinite(number) or number < 0:
             raise ValueError("Oracle tolerances must be finite and non-negative.")
-        normalized[MetricId(key)] = number
+        normalized[_metric_id(key)] = number
     return _metric_mapping_proxy(normalized)
+
+
+def _metric_id(value: object) -> MetricId:
+    if isinstance(value, MetricId):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("Oracle metric identifier is not recognized.")
+    try:
+        return MetricId(value)
+    except ValueError:
+        raise ValueError("Oracle metric identifier is not recognized.") from None
 
 
 def _metric_mapping_proxy(value: Mapping[MetricId, Any]) -> Mapping[MetricId, Any]:

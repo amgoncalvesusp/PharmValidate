@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from pydantic import ValidationError
+
 from .reference_schema import (
     ORACLE_SCHEMA_VERSION,
     MetricAvailability,
@@ -22,6 +24,32 @@ from .reference_schema import (
 )
 
 _MAX_ORACLE_BYTES = 1_048_576
+_SAFE_VALIDATION_LOCATIONS = frozenset(
+    {
+        "schema_version",
+        "sources",
+        "datasets",
+        "id",
+        "kind",
+        "name",
+        "version",
+        "citation",
+        "url",
+        "accessed_on",
+        "description",
+        "source_ids",
+        "inputs",
+        "expected",
+        "tolerances",
+        "auxiliary_expected",
+        "blocked_metrics",
+        "notes",
+    }
+)
+
+
+class _StrictJSONError(ValueError):
+    """Internal marker for strict-JSON failures with payload-free messages."""
 
 
 def _reference(
@@ -572,16 +600,64 @@ def load_oracle_catalog(path: Path) -> MetricOracleCatalog:
         raise ValueError("Metric oracle catalog exceeds the 1 MiB safety limit.")
     try:
         decoded = payload.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError("Metric oracle catalog must be UTF-8 JSON.") from exc
-    parsed = json.loads(
-        decoded,
-        parse_constant=_reject_json_constant,
-        object_pairs_hook=_reject_duplicate_json_keys,
-    )
-    catalog = MetricOracleCatalog.model_validate(parsed)
+    except UnicodeDecodeError:
+        raise ValueError("Metric oracle catalog must be UTF-8 JSON.") from None
+    try:
+        parsed = json.loads(
+            decoded,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            "Metric oracle catalog is not valid strict JSON "
+            f"(line={exc.lineno}, column={exc.colno})."
+        ) from None
+    except _StrictJSONError as exc:
+        raise ValueError(f"Metric oracle catalog is not valid strict JSON ({exc}).") from None
+    try:
+        catalog = MetricOracleCatalog.model_validate(parsed)
+    except ValidationError as exc:
+        raise _sanitized_catalog_validation_error(exc) from None
     _validate_catalog_against_registry(catalog)
     return catalog
+
+
+def _sanitized_catalog_validation_error(error: ValidationError) -> ValueError:
+    details = error.errors(include_url=False, include_context=True, include_input=False)
+    first = details[0] if details else {}
+    location = _safe_validation_location(first.get("loc", ()))
+    error_type = first.get("type", "validation_error")
+    if not isinstance(error_type, str) or not error_type.replace("_", "").isalnum():
+        error_type = "validation_error"
+    category = _safe_validation_category(first)
+    return ValueError(
+        f"Metric oracle catalog validation failed: {category} "
+        f"(type={error_type}, location={location}, errors={error.error_count()})."
+    )
+
+
+def _safe_validation_location(value: object) -> str:
+    if not isinstance(value, tuple):
+        return "catalog"
+    parts: list[str] = []
+    for item in value:
+        if isinstance(item, int) and not isinstance(item, bool):
+            parts.append(f"[{item}]")
+        elif isinstance(item, str) and item in _SAFE_VALIDATION_LOCATIONS:
+            parts.append(item)
+        else:
+            parts.append("<field>")
+    return ".".join(parts).replace(".[", "[") or "catalog"
+
+
+def _safe_validation_category(detail: Mapping[str, object]) -> str:
+    context = detail.get("ctx")
+    if isinstance(context, Mapping):
+        reason = str(context.get("error", "")).casefold()
+        if "snapshot" in reason or "contract" in reason:
+            return "frozen scientific snapshot drift"
+    return "structural error"
 
 
 def _validate_catalog_against_registry(catalog: MetricOracleCatalog) -> None:
@@ -598,14 +674,15 @@ def _validate_catalog_against_registry(catalog: MetricOracleCatalog) -> None:
 
 
 def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"non-standard JSON constant {value!r} is forbidden")
+    del value
+    raise _StrictJSONError("non-standard JSON constant")
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"Duplicate JSON key {key!r} is forbidden.")
+            raise _StrictJSONError("duplicate object key")
         result[key] = value
     return result
 

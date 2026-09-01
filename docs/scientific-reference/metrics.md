@@ -235,6 +235,18 @@ do not affect it. Any scientific value, input, dataset identity, or provenance
 change requires an explicit schema/version decision plus coordinated contract
 and digest update; editing the fixture alone is rejected.
 
+### Safe validation boundary
+
+All frozen registry models use Pydantic `hide_input_in_errors=True`, so the
+rendered `str()` and `repr()` of validation failures omit raw input values.
+Pydantic still retains structured input internally in
+`ValidationError.errors()`; callers must never forward that structure to a UI
+or log. File-import and UI boundaries should use `load_oracle_catalog`, which
+converts validation failures to a payload-free `ValueError` containing only a
+safe failure category, error type, schema location, and error count. The loader
+also replaces malformed or non-strict JSON exceptions with payload-free
+messages.
+
 - ROC/PR/AP values were independently checked with the official
   **scikit-learn 1.8.0** APIs and rational arithmetic where applicable.
 - BEDROC was checked with `rdkit.ML.Scoring.Scoring.CalcBEDROC` from

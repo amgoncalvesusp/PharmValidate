@@ -4,7 +4,7 @@ import json
 import math
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import pytest
@@ -28,6 +28,7 @@ from pharmvalidate.validation.reference_registry import (
 
 REFERENCE_PATH = Path(__file__).parent / "reference_values" / "metrics_reference.json"
 DOCS_PATH = Path(__file__).parents[2] / "docs" / "scientific-reference" / "metrics.md"
+SECRET_MARKER = "__PHARMVALIDATE_CONFIDENTIAL_7D39A1__"
 
 REQUIRED_TERMS = {
     "ROC curve",
@@ -112,6 +113,38 @@ def _apply_snapshot_mutation(payload: dict[str, object], mutation: str) -> None:
         _dataset_payload(payload, "ranking-core-v1")["notes"] = ["Changed scientific note."]
         return
     raise AssertionError(f"Unknown snapshot mutation {mutation!r}.")
+
+
+def _insert_secret_marker(payload: dict[str, object], field: str) -> None:
+    if field == "notes":
+        _dataset_payload(payload, "ranking-core-v1")["notes"] = [SECRET_MARKER]
+        return
+    if field == "expected":
+        dataset = _dataset_payload(payload, "classification-threshold-v1")
+        expected = cast(dict[str, object], dataset["expected"])
+        expected[MetricId.MCC.value] = SECRET_MARKER
+        return
+    if field == "source":
+        _source_payload(payload, "scikit-learn-1.8.0")["name"] = SECRET_MARKER
+        return
+    raise AssertionError(f"Unknown secret-marker field {field!r}.")
+
+
+def _validate_catalog_surface(surface: str, payload: dict[str, object]) -> None:
+    if surface == "model_validate":
+        MetricOracleCatalog.model_validate(payload)
+        return
+    if surface == "model_validate_json":
+        MetricOracleCatalog.model_validate_json(json.dumps(payload))
+        return
+    if surface == "constructor":
+        cast(Any, MetricOracleCatalog)(**payload)
+        return
+    if surface == "model_copy":
+        catalog = MetricOracleCatalog.model_validate(_catalog_payload())
+        catalog.model_copy(update=payload)
+        return
+    raise AssertionError(f"Unknown validation surface {surface!r}.")
 
 
 def test_registry_has_stable_versioned_ids_and_complete_required_mapping() -> None:
@@ -566,6 +599,68 @@ def test_catalog_model_copy_cannot_bypass_coordinated_snapshot_validation() -> N
         catalog.model_copy(update={"datasets": update_payload["datasets"]})
 
 
+def test_registry_model_config_hides_inputs_without_weakening_immutability() -> None:
+    for model in (MetricDefinition, MetricOracleCatalog):
+        config = model.model_config
+        assert config.get("hide_input_in_errors") is True
+        assert config.get("extra") == "forbid"
+        assert config.get("frozen") is True
+        assert config.get("populate_by_name") is True
+
+
+@pytest.mark.parametrize("field", ["notes", "expected", "source"])
+@pytest.mark.parametrize(
+    "surface", ["model_validate", "model_validate_json", "constructor", "model_copy"]
+)
+def test_rendered_catalog_validation_errors_never_echo_payload(
+    field: str,
+    surface: str,
+) -> None:
+    payload = _catalog_payload()
+    _insert_secret_marker(payload, field)
+    with pytest.raises(ValidationError) as exc_info:
+        _validate_catalog_surface(surface, payload)
+    for rendered in (str(exc_info.value), repr(exc_info.value)):
+        assert SECRET_MARKER not in rendered
+        assert "input_value" not in rendered
+        assert "input_type" not in rendered
+
+
+@pytest.mark.parametrize("field", ["notes", "expected", "source"])
+def test_loader_exposes_only_sanitized_validation_context(tmp_path: Path, field: str) -> None:
+    payload = _catalog_payload()
+    _insert_secret_marker(payload, field)
+    hostile = tmp_path / f"hostile-{field}.json"
+    hostile.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError) as exc_info:
+        load_oracle_catalog(hostile)
+    for rendered in (str(exc_info.value), repr(exc_info.value)):
+        assert "Metric oracle catalog validation failed" in rendered
+        assert "type=" in rendered
+        assert "location=" in rendered
+        assert SECRET_MARKER not in rendered
+        assert "input_value" not in rendered
+        assert "input_type" not in rendered
+    assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        '{"schema_version":"' + SECRET_MARKER + '","sources":[}',
+        '{"' + SECRET_MARKER + '":1,"' + SECRET_MARKER + '":2}',
+    ],
+)
+def test_loader_sanitizes_json_parse_errors(tmp_path: Path, document: str) -> None:
+    hostile = tmp_path / "malformed.json"
+    hostile.write_text(document, encoding="utf-8")
+    with pytest.raises(ValueError, match="strict JSON") as exc_info:
+        load_oracle_catalog(hostile)
+    for rendered in (str(exc_info.value), repr(exc_info.value)):
+        assert SECRET_MARKER not in rendered
+    assert exc_info.value.__cause__ is None
+
+
 def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:
     documentation = DOCS_PATH.read_text(encoding="utf-8")
     for entry in list_metrics():
@@ -579,3 +674,6 @@ def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:
     assert "10.1016/j.ddtec.2010.11.004" in documentation
     assert "scikit-learn 1.8.0" in documentation
     assert "RDKit 2026.03.5" in documentation
+    assert "hide_input_in_errors=True" in documentation
+    assert "ValidationError.errors()" in documentation
+    assert "load_oracle_catalog" in documentation
