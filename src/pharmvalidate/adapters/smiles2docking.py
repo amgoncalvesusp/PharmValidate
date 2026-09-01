@@ -258,7 +258,7 @@ def _read_xlsx_table(path: Path) -> _ImportedTable:
     if not rows:
         return _ImportedTable(headers=(), rows=())
 
-    header_row = [str(cell).strip() for cell in rows[0] if cell is not None]
+    header_row = _normalize_xlsx_headers(rows[0])
     normalized_rows: list[tuple[int, Mapping[str, object]]] = []
     for row_index, raw_values in enumerate(rows[1:], start=2):
         row_values = {
@@ -268,6 +268,22 @@ def _read_xlsx_table(path: Path) -> _ImportedTable:
         }
         normalized_rows.append((row_index, row_values))
     return _ImportedTable(headers=header_row, rows=normalized_rows)
+
+
+def _normalize_xlsx_headers(header_cells: Sequence[object | None]) -> list[str]:
+    headers = ["" if cell is None else str(cell).strip() for cell in header_cells]
+    seen_headers: set[str] = set()
+
+    for index, header in enumerate(headers, start=1):
+        if not header:
+            if any(value.strip() for value in headers[index:]):
+                raise ValueError(f"Empty header cell at column {index}.")
+            continue
+        if header in seen_headers:
+            raise ValueError(f"Duplicate header '{header}' at column {index}.")
+        seen_headers.add(header)
+
+    return headers
 
 
 def _atomic_write(destination: Path, writer: Callable[[Path], None]) -> Path:

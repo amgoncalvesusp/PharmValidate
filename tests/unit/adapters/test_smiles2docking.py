@@ -27,6 +27,16 @@ def _write_header_only_xlsx(path: Path, headers: list[str]) -> None:
     workbook.save(path)
 
 
+def _write_xlsx_rows(path: Path, rows: list[list[str | None]]) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "Molecules"
+    for row in rows:
+        sheet.append(row)
+    workbook.save(path)
+
+
 @pytest.fixture
 def conversion_results():
     neutral = convert_file_to_smiles(FIXTURES_ROOT / "acetic_acid_template.sdf").results[0]
@@ -314,6 +324,66 @@ def test_import_header_only_ambiguous_column_raises(tmp_path: Path, suffix: str)
 
     with pytest.raises(ValueError, match="Ambiguous column mapping"):
         import_smiles2docking_results(path)
+
+
+def test_import_xlsx_blank_header_between_fields_raises_without_column_shift(
+    tmp_path: Path,
+    parent_uuid: UUID,
+) -> None:
+    path = tmp_path / "blank_middle_header.xlsx"
+    _write_xlsx_rows(
+        path,
+        [
+            ["Microspecies_ID", None, "Parent_UUID", "Formal_Charge"],
+            ["CHEMBL1__ms01", "SHIFT_SENTINEL", str(parent_uuid), "1"],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Empty header cell"):
+        import_smiles2docking_results(
+            path,
+            mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+        )
+
+
+def test_import_xlsx_blank_trailing_header_does_not_shift_required_columns(
+    tmp_path: Path,
+    parent_uuid: UUID,
+) -> None:
+    path = tmp_path / "blank_trailing_header.xlsx"
+    _write_xlsx_rows(
+        path,
+        [
+            ["Microspecies_ID", "Parent_UUID", "Formal_Charge", None],
+            ["CHEMBL1__ms01", str(parent_uuid), "1", "TRAILING_SENTINEL"],
+        ],
+    )
+
+    imported = import_smiles2docking_results(
+        path,
+        mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+    )
+
+    assert [record.user_id for record in imported.records] == ["CHEMBL1__ms01"]
+    assert [record.formal_charge for record in imported.records] == [1]
+    assert imported.errors == ()
+
+
+def test_import_xlsx_duplicate_header_raises_clear_error(tmp_path: Path, parent_uuid: UUID) -> None:
+    path = tmp_path / "duplicate_header.xlsx"
+    _write_xlsx_rows(
+        path,
+        [
+            ["Microspecies_ID", "Parent_UUID", "Formal_Charge", "Parent_UUID"],
+            ["CHEMBL1__ms01", str(parent_uuid), "1", "SHIFT_SENTINEL"],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Duplicate header"):
+        import_smiles2docking_results(
+            path,
+            mapping=Smiles2DockingImportMapping(user_id_column=("Microspecies_ID",)),
+        )
 
 
 def test_import_reports_blank_required_identifiers_with_correct_row_numbers(
