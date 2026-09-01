@@ -378,6 +378,33 @@ def test_conformer_coverage_result_rejects_asymmetric_pairwise_matrix_json() -> 
 
 
 @pytest.mark.parametrize(
+    ("payload_factory", "max_exact_conformers", "match"),
+    [
+        (
+            _exact_result_payload,
+            3,
+            "exact results require total_conformers <= metadata.max_exact_conformers",
+        ),
+        (
+            _approximate_result_payload,
+            4,
+            "approximate results require total_conformers > metadata.max_exact_conformers",
+        ),
+    ],
+)
+def test_conformer_coverage_result_rejects_inconsistent_guard_boundary(
+    payload_factory: Any,
+    max_exact_conformers: int,
+    match: str,
+) -> None:
+    payload = payload_factory()
+    cast(dict[str, object], payload["metadata"])["max_exact_conformers"] = max_exact_conformers
+
+    with pytest.raises(ValueError, match=match):
+        ConformerCoverageResult.model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
     ("payload_factory", "mutator", "match"),
     [
         (

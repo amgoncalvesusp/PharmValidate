@@ -320,6 +320,14 @@ def _validate_metadata_contract(result: ConformerCoverageResult) -> None:
     )
 
     if result.approximate:
+        if result.total_conformers <= max_exact_conformers:
+            raise ValueError(
+                "approximate results require total_conformers > metadata.max_exact_conformers."
+            )
+    elif result.total_conformers > max_exact_conformers:
+        raise ValueError("exact results require total_conformers <= metadata.max_exact_conformers.")
+
+    if result.approximate:
         approximation_seed = _require_metadata_int(result.metadata, "approximation_seed")
         expected_metadata = _approximate_metadata(
             total_conformers=result.total_conformers,
