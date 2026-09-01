@@ -1,4 +1,5 @@
 from .base import HitEvidencePolicy, PharmacophoreAdapterConfig, PharmacophoreResultAdapter
+from .crossminer import CrossMinerAdapter, CrossMinerScoreField
 from .generic_csv import GenericCSVPharmacophoreAdapter
 from .generic_xlsx import GenericXLSXPharmacophoreAdapter
 from .smiles2docking import (
@@ -12,6 +13,8 @@ from .smiles2docking import (
 __all__ = [
     "GenericCSVPharmacophoreAdapter",
     "GenericXLSXPharmacophoreAdapter",
+    "CrossMinerAdapter",
+    "CrossMinerScoreField",
     "HitEvidencePolicy",
     "PharmacophoreAdapterConfig",
     "PharmacophoreResultAdapter",

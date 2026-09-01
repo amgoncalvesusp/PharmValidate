@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import Field, field_serializer, field_validator, model_validator
 
 from pharmvalidate.domain.datasets import ColumnMapping, DatasetClass, DatasetRecord
-from pharmvalidate.domain.ids import FrozenDomainModel
+from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 from pharmvalidate.domain.pharmacophore import (
     HitStatus,
     PharmacophoreImportIssue,
@@ -69,6 +69,20 @@ class PharmacophoreAdapterConfig(FrozenDomainModel):
     max_rows: int = Field(default=100_000, ge=1)
     max_file_size_bytes: int = Field(default=25_000_000, ge=1)
     max_source_rows_scanned: int = Field(default=250_000, ge=1)
+    provenance_metadata: Mapping[str, object] = Field(default_factory=dict)
+
+    @field_validator("provenance_metadata", mode="before")
+    @classmethod
+    def _freeze_provenance_metadata(cls, value: object) -> Mapping[str, object]:
+        return freeze_json_mapping(value, field_name="provenance_metadata")
+
+    @field_validator("provenance_metadata", mode="after")
+    @classmethod
+    def _refreeze_provenance_metadata(
+        cls,
+        value: Mapping[str, object],
+    ) -> Mapping[str, object]:
+        return freeze_json_mapping(value, field_name="provenance_metadata")
 
     @model_validator(mode="after")
     def _validate_mapping_contract(self) -> PharmacophoreAdapterConfig:
@@ -86,6 +100,10 @@ class PharmacophoreAdapterConfig(FrozenDomainModel):
         if self.evidence_policy.aliases and self.mapping.hit_status is None:
             raise ValueError("Hit aliases require a hit_status column mapping.")
         return self
+
+    @field_serializer("provenance_metadata")
+    def _serialize_provenance_metadata(self, value: Mapping[str, object]) -> object:
+        return thaw_json_value(value)
 
 
 @runtime_checkable
@@ -121,6 +139,7 @@ def parse_pharmacophore_record(
         score_direction=resolved_direction,
         column_mapping=config.mapping,
         metadata={
+            **config.provenance_metadata,
             "hit_aliases": {
                 alias: status.value for alias, status in config.evidence_policy.aliases.items()
             },

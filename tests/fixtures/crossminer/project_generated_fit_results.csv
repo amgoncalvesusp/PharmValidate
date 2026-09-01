@@ -1,0 +1,4 @@
+Molecule_ID,Microspecies_ID,Stereoisomer_ID,Conformer_ID,Class,Fit,Result_State
+ACTIVE-001,ACTIVE-001-ms01,ACTIVE-001-ms01-st01,ACTIVE-001-ms01-st01-conf0001,active,8.25,valid_score
+ACTIVE-001,ACTIVE-001-ms01,ACTIVE-001-ms01-st01,ACTIVE-001-ms01-st01-conf0002,active,,no_hit
+DECOY-001,DECOY-001-ms01,DECOY-001-ms01-st01,DECOY-001-ms01-st01-conf0001,decoy,,missing_failed

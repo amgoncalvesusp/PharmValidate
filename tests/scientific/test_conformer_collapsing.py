@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+from types import MappingProxyType
+from typing import Any, cast
+
+import pytest
+from pydantic import ValidationError
+
+from pharmvalidate.domain import (
+    ColumnMapping,
+    DatasetClass,
+    DatasetSourceFormat,
+    HitStatus,
+    PharmacophoreObservation,
+    PharmacophoreSourceProvenance,
+    ResultState,
+    ScoreDirection,
+)
+from pharmvalidate.validation import (
+    AggregationPolicy,
+    AggregationUnit,
+    ParentPharmacophoreResult,
+    collapse_to_parent,
+)
+
+
+def _provenance(
+    row: int,
+    direction: ScoreDirection,
+    *,
+    source: str = "results.csv",
+) -> PharmacophoreSourceProvenance:
+    return PharmacophoreSourceProvenance(
+        source_path=source,
+        source_sha256=("a" if source == "results.csv" else "b") * 64,
+        source_format=DatasetSourceFormat.CSV,
+        header_row=1,
+        source_row_number=row,
+        adapter_name="test",
+        adapter_version="1.0.0",
+        adapter_schema_version="1",
+        score_direction=direction,
+        column_mapping=ColumnMapping(
+            molecule_id="Molecule",
+            score="Score",
+            result_state="State",
+        ),
+    )
+
+
+def _observation(
+    parent: str,
+    row: int,
+    *,
+    score: float | None = None,
+    state: ResultState = ResultState.VALID_SCORE,
+    direction: ScoreDirection = ScoreDirection.HIGHER_IS_BETTER,
+    experimental_class: DatasetClass | None = DatasetClass.ACTIVE,
+    microspecies: str | None = "ms-1",
+    stereoisomer: str | None = "st-1",
+    conformer: str | None = None,
+    source: str = "results.csv",
+) -> PharmacophoreObservation:
+    statuses = {
+        ResultState.VALID_SCORE: HitStatus.HIT,
+        ResultState.NO_HIT: HitStatus.NO_HIT,
+        ResultState.MISSING_FAILED: HitStatus.UNKNOWN,
+    }
+    return PharmacophoreObservation(
+        parent_molecule_id=parent,
+        microspecies_id=microspecies,
+        stereoisomer_id=stereoisomer,
+        conformer_id=conformer or f"conf-{row}",
+        experimental_class=experimental_class,
+        score=score,
+        hit_status=statuses[state],
+        result_state=state,
+        score_direction=direction,
+        source_provenance=_provenance(row, direction, source=source),
+    )
+
+
+def _attempt_mutation(target: object, key: str, value: object) -> None:
+    cast(Any, target)[key] = value
+
+
+def test_five_hundred_conformers_of_one_active_parent_are_one_positive_sample() -> None:
+    observations = [
+        _observation("ACTIVE-1", index + 2, score=float(index), conformer=f"conf-{index:04d}")
+        for index in range(500)
+    ]
+    observations.extend(
+        [
+            _observation(
+                "DECOY-1",
+                600,
+                score=1.0,
+                experimental_class=DatasetClass.DECOY,
+            ),
+            _observation(
+                "DECOY-2",
+                601,
+                score=None,
+                state=ResultState.NO_HIT,
+                experimental_class=DatasetClass.DECOY,
+            ),
+        ]
+    )
+
+    collapsed = collapse_to_parent(observations, AggregationPolicy())
+
+    assert len(collapsed) == 3
+    assert {item.parent_molecule_id for item in collapsed} == {
+        "ACTIVE-1",
+        "DECOY-1",
+        "DECOY-2",
+    }
+    active = next(item for item in collapsed if item.parent_molecule_id == "ACTIVE-1")
+    assert active.experimental_class is DatasetClass.ACTIVE
+    assert active.observation_count == 500
+    assert active.valid_score_count == 500
+    assert active.score == 499
+    assert active.best_conformer_id == "conf-0499"
+
+
+@pytest.mark.parametrize(
+    ("direction", "scores", "expected", "expected_conformer"),
+    [
+        (ScoreDirection.HIGHER_IS_BETTER, [1.0, 5.0, 3.0], 5.0, "best-high"),
+        (ScoreDirection.LOWER_IS_BETTER, [1.0, -2.0, 0.0], -2.0, "best-low"),
+    ],
+)
+def test_best_score_respects_direction_and_retains_winner_lineage(
+    direction: ScoreDirection,
+    scores: list[float],
+    expected: float,
+    expected_conformer: str,
+) -> None:
+    conformers = ["other-1", expected_conformer, "other-2"]
+    observations = [
+        _observation(
+            "P1",
+            index + 2,
+            score=score,
+            direction=direction,
+            microspecies=f"ms-{index}",
+            stereoisomer=f"st-{index}",
+            conformer=conformers[index],
+        )
+        for index, score in enumerate(scores)
+    ]
+
+    result = collapse_to_parent(observations, AggregationPolicy())[0]
+
+    assert result.score == expected
+    assert result.best_conformer_id == expected_conformer
+    assert result.best_microspecies_id == "ms-1"
+    assert result.best_stereoisomer_id == "st-1"
+    assert result.selected_source_provenance.source_row_number == 3
+
+
+def test_per_microspecies_policy_never_collapses_distinct_microspecies() -> None:
+    observations = [
+        _observation("P1", 2, score=2.0, microspecies="ms-a"),
+        _observation("P1", 3, score=9.0, microspecies="ms-a"),
+        _observation("P1", 4, score=4.0, microspecies="ms-b"),
+    ]
+
+    parent_result = collapse_to_parent(observations, AggregationPolicy())
+    microspecies_results = collapse_to_parent(
+        observations,
+        AggregationPolicy(analysis_unit=AggregationUnit.MICROSPECIES),
+    )
+
+    assert len(parent_result) == 1
+    assert [
+        (item.parent_molecule_id, item.group_microspecies_id, item.score)
+        for item in microspecies_results
+    ] == [
+        ("P1", "ms-a", 9.0),
+        ("P1", "ms-b", 4.0),
+    ]
+
+    with pytest.raises(ValueError, match="microspecies identifier"):
+        collapse_to_parent(
+            [_observation("P1", 5, score=1.0, microspecies=None)],
+            AggregationPolicy(analysis_unit=AggregationUnit.MICROSPECIES),
+        )
+
+
+def test_state_precedence_never_turns_incomplete_work_into_no_hit() -> None:
+    valid_group = [
+        _observation("VALID", 2, score=None, state=ResultState.MISSING_FAILED),
+        _observation("VALID", 3, score=None, state=ResultState.NO_HIT),
+        _observation("VALID", 4, score=7.0),
+    ]
+    missing_group = [
+        _observation("MISSING", 5, score=None, state=ResultState.NO_HIT),
+        _observation("MISSING", 6, score=None, state=ResultState.MISSING_FAILED),
+    ]
+    no_hit_group = [
+        _observation("NO-HIT", 7, score=None, state=ResultState.NO_HIT),
+        _observation("NO-HIT", 8, score=None, state=ResultState.NO_HIT),
+    ]
+
+    result = collapse_to_parent(valid_group + missing_group + no_hit_group, AggregationPolicy())
+    by_parent = {item.parent_molecule_id: item for item in result}
+
+    assert by_parent["VALID"].result_state is ResultState.VALID_SCORE
+    assert by_parent["VALID"].score == 7
+    assert by_parent["MISSING"].result_state is ResultState.MISSING_FAILED
+    assert by_parent["MISSING"].score is None
+    assert by_parent["MISSING"].hit_status is HitStatus.UNKNOWN
+    assert by_parent["NO-HIT"].result_state is ResultState.NO_HIT
+    assert by_parent["NO-HIT"].score is None
+    assert by_parent["NO-HIT"].hit_status is HitStatus.NO_HIT
+    assert by_parent["MISSING"].missing_failed_count == 1
+    assert by_parent["MISSING"].no_hit_count == 1
+
+
+def test_ties_and_output_order_are_deterministic_from_provenance_not_input_order() -> None:
+    observations = [
+        _observation("Z", 20, score=5.0, conformer="later"),
+        _observation("A", 30, score=1.0),
+        _observation("Z", 10, score=5.0, conformer="earlier"),
+    ]
+    forward = collapse_to_parent(observations, AggregationPolicy())
+    reverse = collapse_to_parent(list(reversed(observations)), AggregationPolicy())
+
+    assert forward == reverse
+    assert [item.parent_molecule_id for item in forward] == ["A", "Z"]
+    assert forward[1].best_conformer_id == "earlier"
+    assert forward[1].source_row_numbers == (10, 20)
+    assert isinstance(forward[1].metadata, MappingProxyType)
+
+
+def test_mixed_direction_conflicting_classes_duplicate_provenance_and_empty_input_fail() -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        collapse_to_parent([], AggregationPolicy())
+
+    with pytest.raises(ValueError, match="mixed score directions"):
+        collapse_to_parent(
+            [
+                _observation("P", 2, score=1.0),
+                _observation(
+                    "P",
+                    3,
+                    score=2.0,
+                    direction=ScoreDirection.LOWER_IS_BETTER,
+                ),
+            ],
+            AggregationPolicy(),
+        )
+
+    with pytest.raises(ValueError, match="contradictory experimental classes"):
+        collapse_to_parent(
+            [
+                _observation("P", 2, score=1.0),
+                _observation("P", 3, score=2.0, experimental_class=DatasetClass.DECOY),
+            ],
+            AggregationPolicy(),
+        )
+
+    duplicate = _observation("P", 2, score=1.0)
+    with pytest.raises(ValueError, match="duplicate source provenance"):
+        collapse_to_parent([duplicate, duplicate], AggregationPolicy())
+
+
+def test_collapsed_results_are_immutable_roundtrip_safe_and_reject_hostile_payloads() -> None:
+    result = collapse_to_parent(
+        [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)],
+        AggregationPolicy(),
+    )[0]
+    restored = ParentPharmacophoreResult.model_validate_json(result.model_dump_json())
+    assert restored == result
+    with pytest.raises(ValidationError):
+        result.score = 7  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        _attempt_mutation(result.metadata, "unsafe", True)
+
+    payload = result.model_dump(mode="json")
+    payload["observation_count"] = 999
+    with pytest.raises(ValidationError, match="count"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["score"] = None
+    with pytest.raises(ValidationError, match="valid_score"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["source_row_numbers"] = [2]
+    with pytest.raises(ValidationError, match="source row"):
+        ParentPharmacophoreResult.model_validate(payload)
