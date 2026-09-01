@@ -3,9 +3,11 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from enum import Enum
+from typing import Any, Self
 
-from pydantic import Field, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
 
 from pharmvalidate.domain.datasets import DatasetClass
 from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
@@ -39,6 +41,7 @@ class ParentPharmacophoreResult(FrozenDomainModel):
     best_microspecies_id: str | None = None
     best_stereoisomer_id: str | None = None
     selected_source_provenance: PharmacophoreSourceProvenance
+    source_observations: tuple[PharmacophoreObservation, ...]
     source_provenances: tuple[PharmacophoreSourceProvenance, ...]
     source_row_numbers: tuple[int, ...]
     observation_count: int = Field(ge=1)
@@ -72,6 +75,28 @@ class ParentPharmacophoreResult(FrozenDomainModel):
             raise ValueError("Collapsed scores must be finite JSON numbers.")
         return value
 
+    @field_validator("source_observations", mode="before")
+    @classmethod
+    def _revalidate_source_observations(
+        cls,
+        value: object,
+    ) -> tuple[PharmacophoreObservation, ...]:
+        if not isinstance(value, list | tuple):
+            raise ValueError("source_observations must be a sequence.")
+        validated: list[PharmacophoreObservation] = []
+        for item in value:
+            payload = (
+                item.model_dump(mode="json") if isinstance(item, PharmacophoreObservation) else item
+            )
+            validated.append(PharmacophoreObservation.model_validate(payload))
+        return tuple(validated)
+
+    @field_validator("aggregation_policy", mode="before")
+    @classmethod
+    def _revalidate_policy(cls, value: object) -> AggregationPolicy:
+        payload = value.model_dump(mode="json") if isinstance(value, AggregationPolicy) else value
+        return AggregationPolicy.model_validate(payload)
+
     @field_validator("metadata", mode="before")
     @classmethod
     def _freeze_metadata(cls, value: object) -> Mapping[str, object]:
@@ -84,8 +109,17 @@ class ParentPharmacophoreResult(FrozenDomainModel):
 
     @model_validator(mode="after")
     def _validate_consistency(self) -> ParentPharmacophoreResult:
+        observations = list(self.source_observations)
+        _reject_duplicate_provenance(observations)
+        _validate_evidence_members(observations, self.aggregation_policy)
+        if tuple(sorted(observations, key=_provenance_sort_key)) != self.source_observations:
+            raise ValueError("Source observations must retain deterministic order.")
         counts = self.valid_score_count + self.no_hit_count + self.missing_failed_count
-        if counts != self.observation_count or len(self.source_provenances) != counts:
+        if (
+            counts != self.observation_count
+            or len(self.source_provenances) != counts
+            or len(self.source_observations) != counts
+        ):
             raise ValueError("Collapsed result count fields must cover every observation.")
         expected_rows = tuple(item.source_row_number for item in self.source_provenances)
         if self.source_row_numbers != expected_rows:
@@ -102,7 +136,43 @@ class ParentPharmacophoreResult(FrozenDomainModel):
         elif self.group_microspecies_id is None:
             raise ValueError("Microspecies analysis requires a microspecies group key.")
         self._validate_state()
+        self._validate_against_observations()
         return self
+
+    def _validate_against_observations(self) -> None:
+        observations = list(self.source_observations)
+        expected = _derived_values(observations, self.aggregation_policy)
+        comparisons = (
+            ("parent molecule", self.parent_molecule_id, expected["parent_molecule_id"]),
+            ("microspecies group", self.group_microspecies_id, expected["group_microspecies_id"]),
+            ("experimental class", self.experimental_class, expected["experimental_class"]),
+            ("score", self.score, expected["score"]),
+            ("hit status", self.hit_status, expected["hit_status"]),
+            ("result state", self.result_state, expected["result_state"]),
+            ("score direction", self.score_direction, expected["score_direction"]),
+            ("best conformer", self.best_conformer_id, expected["best_conformer_id"]),
+            ("best microspecies", self.best_microspecies_id, expected["best_microspecies_id"]),
+            ("best stereoisomer", self.best_stereoisomer_id, expected["best_stereoisomer_id"]),
+            (
+                "selected source provenance",
+                self.selected_source_provenance,
+                expected["selected_source_provenance"],
+            ),
+            ("source provenance", self.source_provenances, expected["source_provenances"]),
+            ("source row", self.source_row_numbers, expected["source_row_numbers"]),
+            ("observation count", self.observation_count, expected["observation_count"]),
+            ("valid score count", self.valid_score_count, expected["valid_score_count"]),
+            ("no-hit count", self.no_hit_count, expected["no_hit_count"]),
+            (
+                "missing/failed count",
+                self.missing_failed_count,
+                expected["missing_failed_count"],
+            ),
+            ("metadata", self.metadata, expected["metadata"]),
+        )
+        for label, actual, derived in comparisons:
+            if actual != derived:
+                raise ValueError(f"Collapsed {label} does not match source observations.")
 
     def _validate_state(self) -> None:
         lineage = (
@@ -139,6 +209,21 @@ class ParentPharmacophoreResult(FrozenDomainModel):
     @field_serializer("metadata")
     def _serialize_metadata(self, value: Mapping[str, object]) -> object:
         return thaw_json_value(value)
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Return a fully revalidated copy; contradictory updates are never trusted."""
+
+        payload = self.model_dump(mode="json", round_trip=True)
+        if update:
+            payload.update(
+                {key: _json_ready_update(value, deep=deep) for key, value in update.items()}
+            )
+        return type(self).model_validate(payload)
 
 
 def collapse_to_parent(
@@ -208,6 +293,7 @@ def _collapse_group(
         best_microspecies_id=winner.microspecies_id if winner is not None else None,
         best_stereoisomer_id=winner.stereoisomer_id if winner is not None else None,
         selected_source_provenance=selected.source_provenance,
+        source_observations=tuple(ordered),
         source_provenances=tuple(item.source_provenance for item in ordered),
         source_row_numbers=tuple(item.source_row_number for item in ordered),
         observation_count=len(ordered),
@@ -215,8 +301,77 @@ def _collapse_group(
         no_hit_count=no_hit_count,
         missing_failed_count=missing_count,
         aggregation_policy=policy,
-        metadata={"tie_breaker": "source_provenance_then_lineage"},
+        metadata=_aggregation_metadata(policy),
     )
+
+
+def _validate_evidence_members(
+    observations: list[PharmacophoreObservation],
+    policy: AggregationPolicy,
+) -> None:
+    if not observations:
+        raise ValueError("Collapsed evidence requires at least one source observation.")
+    if len({item.parent_molecule_id for item in observations}) != 1:
+        raise ValueError("Source observations must belong to one parent molecule.")
+    if policy.analysis_unit is AggregationUnit.MICROSPECIES:
+        microspecies = {item.microspecies_id for item in observations}
+        if None in microspecies or len(microspecies) != 1:
+            raise ValueError("Source observations must belong to one microspecies group.")
+
+
+def _json_ready_update(value: object, *, deep: bool) -> object:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json", round_trip=True)
+    if isinstance(value, Mapping):
+        return {key: _json_ready_update(item, deep=deep) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return [_json_ready_update(item, deep=deep) for item in value]
+    return deepcopy(value) if deep else value
+
+
+def _aggregation_metadata(policy: AggregationPolicy) -> dict[str, str]:
+    return {
+        "analysis_unit": policy.analysis_unit.value,
+        "tie_breaker": "source_provenance_then_lineage",
+    }
+
+
+def _derived_values(
+    observations: list[PharmacophoreObservation],
+    policy: AggregationPolicy,
+) -> dict[str, object]:
+    direction = _one_direction(observations)
+    experimental_class = _one_experimental_class(observations)
+    valid = [item for item in observations if item.result_state is ResultState.VALID_SCORE]
+    winner = _best_valid(valid, direction) if valid else None
+    state, hit_status, selected = _collapsed_state(observations, winner)
+    group_microspecies = (
+        observations[0].microspecies_id
+        if policy.analysis_unit is AggregationUnit.MICROSPECIES
+        else None
+    )
+    return {
+        "parent_molecule_id": observations[0].parent_molecule_id,
+        "group_microspecies_id": group_microspecies,
+        "experimental_class": experimental_class,
+        "score": winner.score if winner is not None else None,
+        "hit_status": hit_status,
+        "result_state": state,
+        "score_direction": direction,
+        "best_conformer_id": winner.conformer_id if winner is not None else None,
+        "best_microspecies_id": winner.microspecies_id if winner is not None else None,
+        "best_stereoisomer_id": winner.stereoisomer_id if winner is not None else None,
+        "selected_source_provenance": selected.source_provenance,
+        "source_provenances": tuple(item.source_provenance for item in observations),
+        "source_row_numbers": tuple(item.source_row_number for item in observations),
+        "observation_count": len(observations),
+        "valid_score_count": len(valid),
+        "no_hit_count": sum(item.result_state is ResultState.NO_HIT for item in observations),
+        "missing_failed_count": sum(
+            item.result_state is ResultState.MISSING_FAILED for item in observations
+        ),
+        "metadata": _aggregation_metadata(policy),
+    }
 
 
 def _one_direction(observations: list[PharmacophoreObservation]) -> ScoreDirection:

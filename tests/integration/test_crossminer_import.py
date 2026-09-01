@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
+from openpyxl import Workbook
 
 from pharmvalidate.adapters import CrossMinerAdapter, CrossMinerScoreField
 from pharmvalidate.domain import ColumnMapping, ResultState, ScoreDirection
@@ -11,6 +14,16 @@ from pharmvalidate.domain import ColumnMapping, ResultState, ScoreDirection
 FIXTURE = (
     Path(__file__).parents[1] / "fixtures" / "crossminer" / "project_generated_fit_results.csv"
 )
+
+
+def _write_xlsx(path: Path, rows: Sequence[Sequence[object]]) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "CrossMiner Results"
+    for row in rows:
+        sheet.append(cast(list[Any], list(row)))
+    workbook.save(path)
 
 
 def test_project_generated_crossminer_fit_export_imports_canonical_observations() -> None:
@@ -127,3 +140,35 @@ def test_crossminer_formula_score_is_a_typed_issue_and_non_csv_is_rejected(
     unsupported.write_text("not a supported export", encoding="utf-8")
     with pytest.raises(ValueError, match="CSV or XLSX"):
         CrossMinerAdapter(score_field=CrossMinerScoreField.FIT).read(unsupported)
+
+
+def test_crossminer_xlsx_path_preserves_values_and_never_executes_formulas(tmp_path: Path) -> None:
+    source = tmp_path / "result.xlsx"
+    headers = [
+        "Molecule_ID",
+        "Microspecies_ID",
+        "Stereoisomer_ID",
+        "Conformer_ID",
+        "Class",
+        "RMSD",
+        "Result_State",
+    ]
+    _write_xlsx(
+        source,
+        [
+            headers,
+            ["M1", "MS1", "ST1", "C1", "active", 0.75, "valid_score"],
+            ["M2", "MS2", "ST2", "C2", "decoy", "=1+1", "valid_score"],
+        ],
+    )
+
+    result = CrossMinerAdapter(
+        score_field=CrossMinerScoreField.RMSD,
+        sheet_name="CrossMiner Results",
+    ).read(source)
+
+    assert [(item.parent_molecule_id, item.score) for item in result.observations] == [("M1", 0.75)]
+    assert result.observations[0].score_direction is ScoreDirection.LOWER_IS_BETTER
+    assert [issue.code.value for issue in result.issues] == ["INVALID_SCORE"]
+    assert result.issues[0].raw_values["RMSD"] == "=1+1"
+    assert result.source_row_numbers == (2, 3)

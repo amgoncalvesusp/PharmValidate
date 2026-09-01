@@ -292,3 +292,122 @@ def test_collapsed_results_are_immutable_roundtrip_safe_and_reject_hostile_paylo
     payload["source_row_numbers"] = [2]
     with pytest.raises(ValidationError, match="source row"):
         ParentPharmacophoreResult.model_validate(payload)
+
+
+def test_persisted_observation_evidence_rejects_every_partial_derived_forgery() -> None:
+    result = collapse_to_parent(
+        [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)],
+        AggregationPolicy(),
+    )[0]
+    assert [item.source_row_number for item in result.source_observations] == [2, 3]
+
+    payload = result.model_dump(mode="json")
+    payload["best_conformer_id"] = "forged"
+    with pytest.raises(ValidationError, match="best conformer"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["selected_source_provenance"] = payload["source_provenances"][1]
+    with pytest.raises(ValidationError, match="selected source provenance"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["valid_score_count"] = 1
+    payload["no_hit_count"] = 1
+    with pytest.raises(ValidationError, match="valid score count"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["source_observations"] = payload["source_observations"][:1]
+    with pytest.raises(ValidationError, match="count"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["source_observations"] = list(reversed(payload["source_observations"]))
+    with pytest.raises(ValidationError, match="deterministic order"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    payload["source_observations"].append(payload["source_observations"][0])
+    with pytest.raises(ValidationError, match="duplicate source provenance"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = result.model_dump(mode="json")
+    extra = _observation("OTHER", 4, score=9.0).model_dump(mode="json")
+    payload["source_observations"].append(extra)
+    with pytest.raises(ValidationError, match="parent molecule"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+
+def test_model_copy_revalidates_updates_including_nested_evidence() -> None:
+    result = collapse_to_parent(
+        [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)],
+        AggregationPolicy(),
+    )[0]
+
+    with pytest.raises(ValidationError):
+        result.model_copy(
+            update={
+                "result_state": ResultState.NO_HIT,
+                "hit_status": HitStatus.NO_HIT,
+                "score": None,
+                "valid_score_count": 0,
+                "no_hit_count": 999,
+            }
+        )
+
+    forged_observation = result.source_observations[0].model_copy(
+        update={"score": None, "result_state": ResultState.VALID_SCORE}
+    )
+    with pytest.raises(ValidationError, match="valid_score"):
+        result.model_copy(update={"source_observations": (forged_observation,)}, deep=True)
+
+    copied = result.model_copy(update={"score": 3.0}, deep=True)
+    assert copied == result
+    assert copied is not result
+
+
+@pytest.mark.parametrize(
+    ("field_name", "forged_value", "message"),
+    [
+        ("parent_molecule_id", "OTHER", "parent molecule"),
+        ("experimental_class", "decoy", "experimental class"),
+        ("score", 999.0, "score"),
+        ("score_direction", "lower_is_better", "score direction"),
+        ("best_microspecies_id", "forged-ms", "best microspecies"),
+        ("best_stereoisomer_id", "forged-st", "best stereoisomer"),
+        ("metadata", {"tie_breaker": "attacker-controlled"}, "metadata"),
+    ],
+)
+def test_persisted_evidence_binds_remaining_derived_fields(
+    field_name: str,
+    forged_value: object,
+    message: str,
+) -> None:
+    result = collapse_to_parent(
+        [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)],
+        AggregationPolicy(),
+    )[0]
+    payload = result.model_dump(mode="json")
+    payload[field_name] = forged_value
+
+    with pytest.raises(ValidationError, match=message):
+        ParentPharmacophoreResult.model_validate(payload)
+
+
+def test_persisted_microspecies_evidence_rejects_cross_group_member() -> None:
+    policy = AggregationPolicy(analysis_unit=AggregationUnit.MICROSPECIES)
+    result = collapse_to_parent(
+        [
+            _observation("P", 2, score=3.0, microspecies="ms-a"),
+            _observation("P", 3, score=1.0, microspecies="ms-a"),
+        ],
+        policy,
+    )[0]
+    payload = result.model_dump(mode="json")
+    payload["source_observations"].append(
+        _observation("P", 4, score=2.0, microspecies="ms-b").model_dump(mode="json")
+    )
+
+    with pytest.raises(ValidationError, match="microspecies group"):
+        ParentPharmacophoreResult.model_validate(payload)
