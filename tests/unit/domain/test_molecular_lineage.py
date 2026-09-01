@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from types import MappingProxyType
 from typing import Any, cast
 from uuid import UUID
@@ -18,6 +19,11 @@ from pharmvalidate.domain.molecules import (
 
 def _attempt_mutation(target: object, key: object, value: object) -> None:
     cast(Any, target)[key] = value
+
+
+def _as_float(value: object) -> float:
+    assert isinstance(value, float | int)
+    return float(value)
 
 
 def test_conformer_retains_full_parent_lineage() -> None:
@@ -155,3 +161,38 @@ def test_conformer_rejects_non_json_payload_objects() -> None:
             coordinates_locator="conformers/conf0001.sdf",
             generator={"engine": object()},
         )
+
+
+@pytest.mark.parametrize("invalid_float", [float("nan"), float("inf"), float("-inf")])
+def test_conformer_rejects_non_finite_floats_at_any_depth(invalid_float: float) -> None:
+    with pytest.raises(ValidationError, match="finite JSON numbers"):
+        ConformerRecord(
+            parent_uuid=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            user_id="CHEMBL1__ms01__st01__conf0001",
+            coordinates_locator="conformers/conf0001.sdf",
+            generator={"score": invalid_float},
+        )
+
+    with pytest.raises(ValidationError, match="finite JSON numbers"):
+        ConformerRecord(
+            parent_uuid=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            user_id="CHEMBL1__ms01__st01__conf0002",
+            coordinates_locator="conformers/conf0002.sdf",
+            metadata={"nested": ["ok", {"score": invalid_float}]},
+        )
+
+
+def test_conformer_preserves_finite_floats_in_json_round_trip() -> None:
+    conf = ConformerRecord(
+        parent_uuid=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+        user_id="CHEMBL1__ms01__st01__conf0003",
+        coordinates_locator="conformers/conf0003.sdf",
+        generator={"score": 1.25, "nested": [0.5, {"score": -7.2}]},
+    )
+
+    payload = conf.model_dump_json()
+    restored = ConformerRecord.model_validate_json(payload)
+
+    assert restored == conf
+    assert restored.generator is not None
+    assert math.isclose(_as_float(restored.generator["score"]), 1.25)

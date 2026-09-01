@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import cast
@@ -17,7 +18,11 @@ class FrozenDomainModel(BaseModel):
 
 
 def freeze_json_value(value: object, *, field_name: str) -> object:
-    if value is None or isinstance(value, bool | int | float | str):
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{field_name} must contain only finite JSON numbers.")
+        return value
+    if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, Mapping):
         normalized: dict[str, object] = {}
