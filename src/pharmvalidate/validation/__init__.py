@@ -11,12 +11,29 @@ from .collapse import (
 )
 
 if TYPE_CHECKING:
+    from .bedroc import BedrocResult, calculate_bedroc
     from .classification import (
         ClassificationInputError,
         classification_from_predictions,
         classify_at_threshold,
         classify_by_hit_status,
     )
+    from .enrichment import (
+        DEFAULT_ENRICHMENT_FRACTIONS,
+        EnrichmentEntry,
+        EnrichmentInputError,
+        EnrichmentResult,
+        calculate_enrichment,
+    )
+    from .pharmacophore_metrics import (
+        MetricUnavailableError,
+        PharmacophoreMetricResult,
+        UnavailableMetricResult,
+        calculate_aac,
+        calculate_pharmacophore_metrics,
+        get_aac_status,
+    )
+    from .pr import PrPoint, PrResult, PrThresholdKind, run_pr_analysis
     from .roc import InsufficientRankingDataError, run_roc_analysis
     from .thresholds import ThresholdSelectionError, select_threshold
 from .reference_registry import (
@@ -42,7 +59,12 @@ from .reference_registry import (
 
 
 def __getattr__(name: str) -> object:
-    """Lazily expose Task 14 functions without a domain/collapse import cycle."""
+    """Lazily expose validation engines without a domain/collapse import cycle."""
+
+    if name in {"BedrocResult", "calculate_bedroc"}:
+        from . import bedroc
+
+        return getattr(bedroc, name)
 
     if name in {
         "ClassificationInputError",
@@ -53,6 +75,31 @@ def __getattr__(name: str) -> object:
         from . import classification
 
         return getattr(classification, name)
+    if name in {
+        "DEFAULT_ENRICHMENT_FRACTIONS",
+        "EnrichmentEntry",
+        "EnrichmentInputError",
+        "EnrichmentResult",
+        "calculate_enrichment",
+    }:
+        from . import enrichment
+
+        return getattr(enrichment, name)
+    if name in {
+        "MetricUnavailableError",
+        "PharmacophoreMetricResult",
+        "UnavailableMetricResult",
+        "calculate_aac",
+        "calculate_pharmacophore_metrics",
+        "get_aac_status",
+    }:
+        from . import pharmacophore_metrics
+
+        return getattr(pharmacophore_metrics, name)
+    if name in {"PrPoint", "PrResult", "PrThresholdKind", "run_pr_analysis"}:
+        from . import pr
+
+        return getattr(pr, name)
     if name in {"InsufficientRankingDataError", "run_roc_analysis"}:
         from . import roc
 
@@ -67,7 +114,12 @@ def __getattr__(name: str) -> object:
 __all__ = [
     "AggregationPolicy",
     "AggregationUnit",
+    "BedrocResult",
     "ClassificationInputError",
+    "DEFAULT_ENRICHMENT_FRACTIONS",
+    "EnrichmentEntry",
+    "EnrichmentInputError",
+    "EnrichmentResult",
     "INPUT_EVIDENCE_SCHEMA_VERSION",
     "METRIC_REGISTRY",
     "ORACLE_SCHEMA_VERSION",
@@ -78,12 +130,17 @@ __all__ = [
     "MetricDirection",
     "MetricId",
     "MetricInputType",
+    "MetricUnavailableError",
     "MetricOracleCatalog",
     "MetricReference",
     "NumericRange",
     "OracleDataset",
     "OracleSource",
     "OracleSourceKind",
+    "PharmacophoreMetricResult",
+    "PrPoint",
+    "PrResult",
+    "PrThresholdKind",
     "ReferenceKind",
     "InsufficientRankingDataError",
     "calculate_input_evidence_sha256",
@@ -97,5 +154,12 @@ __all__ = [
     "run_roc_analysis",
     "select_threshold",
     "ThresholdSelectionError",
+    "UnavailableMetricResult",
     "verify_input_evidence",
+    "calculate_aac",
+    "calculate_bedroc",
+    "calculate_enrichment",
+    "calculate_pharmacophore_metrics",
+    "get_aac_status",
+    "run_pr_analysis",
 ]
