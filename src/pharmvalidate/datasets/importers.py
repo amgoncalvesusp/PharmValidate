@@ -32,6 +32,7 @@ def preview_dataset(
     sample_size: int = 5,
     max_rows: int = 100_000,
     max_file_size_bytes: int = 25_000_000,
+    max_source_rows_scanned: int = 250_000,
     candidate_id_column: str | None = None,
     class_column: str | None = None,
 ) -> DatasetRecord:
@@ -47,6 +48,7 @@ def preview_dataset(
         sample_size=sample_size,
         max_rows=max_rows,
         max_file_size_bytes=max_file_size_bytes,
+        max_source_rows_scanned=max_source_rows_scanned,
     )
     payload = _read_regular_file(source, max_file_size_bytes=max_file_size_bytes)
     source_format = _source_format(source)
@@ -56,19 +58,26 @@ def preview_dataset(
             raise DatasetImportError("CSV datasets do not contain worksheets.")
         headers = _csv_headers(source, header_row=header_row)
         selected_sheet = None
-        frame = _read_csv(source, headers=headers, header_row=header_row, max_rows=max_rows)
+        frame, source_row_numbers = _read_csv(
+            source,
+            headers=headers,
+            header_row=header_row,
+            max_rows=max_rows,
+            max_source_rows_scanned=max_source_rows_scanned,
+        )
     else:
         headers, selected_sheet = _xlsx_headers(
             source,
             sheet_name=sheet_name,
             header_row=header_row,
         )
-        frame = _read_xlsx(
+        frame, source_row_numbers = _read_xlsx(
             source,
             headers=headers,
             sheet_name=selected_sheet,
             header_row=header_row,
             max_rows=max_rows,
+            max_source_rows_scanned=max_source_rows_scanned,
         )
 
     if len(frame.index) > max_rows:
@@ -109,6 +118,7 @@ def preview_dataset(
         row_count=len(rows),
         columns=columns,
         source_rows=rows,
+        source_row_numbers=source_row_numbers,
         sample_rows=rows[:sample_size],
         missing_counts=missing_counts,
         duplicate_candidate_ids=_duplicate_values(rows, id_column),
@@ -122,6 +132,7 @@ def _validate_options(
     sample_size: int,
     max_rows: int,
     max_file_size_bytes: int,
+    max_source_rows_scanned: int,
 ) -> None:
     if header_row < 1:
         raise ValueError("header_row must be at least 1.")
@@ -131,6 +142,8 @@ def _validate_options(
         raise ValueError("max_rows must be at least 1.")
     if max_file_size_bytes < 1:
         raise ValueError("max_file_size_bytes must be at least 1.")
+    if max_source_rows_scanned < 1:
+        raise ValueError("max_source_rows_scanned must be at least 1.")
 
 
 def _read_regular_file(path: Path, *, max_file_size_bytes: int) -> bytes:
@@ -232,14 +245,21 @@ def _read_csv(
     headers: tuple[str, ...],
     header_row: int,
     max_rows: int,
-) -> pd.DataFrame:
+    max_source_rows_scanned: int,
+) -> tuple[pd.DataFrame, tuple[int, ...]]:
     try:
         values: list[list[str]] = []
+        source_row_numbers: list[int] = []
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle, strict=True)
             for _ in range(header_row):
                 next(reader, None)
             for physical_row_number, row in enumerate(reader, start=header_row + 1):
+                if physical_row_number - header_row > max_source_rows_scanned:
+                    raise DatasetImportError(
+                        "Dataset source-row scan limit exceeded "
+                        f"({max_source_rows_scanned} rows)."
+                    )
                 if not row or all(not value.strip() for value in row):
                     continue
                 if len(row) != len(headers):
@@ -248,9 +268,13 @@ def _read_csv(
                         f"expected {len(headers)}."
                     )
                 values.append(row)
+                source_row_numbers.append(physical_row_number)
                 if len(values) > max_rows:
                     break
-        return pd.DataFrame(values, columns=pd.Index(headers), dtype=object)
+        return (
+            pd.DataFrame(values, columns=pd.Index(headers), dtype=object),
+            tuple(source_row_numbers),
+        )
     except DatasetImportError:
         raise
     except (UnicodeDecodeError, csv.Error, OSError) as exc:
@@ -264,24 +288,46 @@ def _read_xlsx(
     sheet_name: str,
     header_row: int,
     max_rows: int,
-) -> pd.DataFrame:
+    max_source_rows_scanned: int,
+) -> tuple[pd.DataFrame, tuple[int, ...]]:
     try:
         workbook = load_workbook(path, read_only=True, data_only=False)
         try:
             sheet = workbook[sheet_name]
-            values = list(
-                sheet.iter_rows(
-                    min_row=header_row + 1,
-                    max_row=header_row + max_rows + 1,
-                    max_col=len(headers),
-                    values_only=True,
-                )
+            maximum_scanned_row = min(
+                sheet.max_row,
+                header_row + max_source_rows_scanned,
             )
+            values: list[tuple[object, ...]] = []
+            source_row_numbers: list[int] = []
+            if maximum_scanned_row > header_row:
+                for physical_row_number, row in enumerate(
+                    sheet.iter_rows(
+                        min_row=header_row + 1,
+                        max_row=maximum_scanned_row,
+                        max_col=len(headers),
+                        values_only=True,
+                    ),
+                    start=header_row + 1,
+                ):
+                    if _is_blank_source_row(row):
+                        continue
+                    values.append(row)
+                    source_row_numbers.append(physical_row_number)
+                    if len(values) > max_rows:
+                        break
+            if len(values) <= max_rows and sheet.max_row > maximum_scanned_row:
+                raise DatasetImportError(
+                    "Dataset source-row scan limit exceeded " f"({max_source_rows_scanned} rows)."
+                )
         finally:
             workbook.close()
-        while values and all(value is None for value in values[-1]):
-            values.pop()
-        return pd.DataFrame(values, columns=pd.Index(headers), dtype=object)
+        return (
+            pd.DataFrame(values, columns=pd.Index(headers), dtype=object),
+            tuple(source_row_numbers),
+        )
+    except DatasetImportError:
+        raise
     except Exception as exc:
         raise DatasetImportError(f"XLSX data could not be parsed: {exc}") from exc
 
@@ -305,6 +351,10 @@ def _json_safe_cell(value: object) -> object:
     if isinstance(value, bool | int | str):
         return value
     return str(value)
+
+
+def _is_blank_source_row(values: tuple[object, ...]) -> bool:
+    return all(value is None or (isinstance(value, str) and not value.strip()) for value in values)
 
 
 def _is_missing(value: object) -> bool:

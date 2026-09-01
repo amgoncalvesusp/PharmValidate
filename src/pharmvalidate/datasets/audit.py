@@ -162,15 +162,35 @@ def _missing_value_issues(
                 )
             )
         if row.score is None and row.source_row_number not in existing_score_problem_rows:
-            issues.append(
-                _issue_for_rows(
-                    code=DatasetIssueCode.MISSING_SCORE,
-                    severity=DatasetIssueSeverity.ERROR,
-                    message="Score is missing.",
-                    rows=(row,),
-                )
-            )
+            issues.append(_raw_score_issue(row))
     return tuple(issues)
+
+
+def _raw_score_issue(row: DatasetRow) -> DatasetIssue:
+    raw_score = row.raw_score
+    if raw_score is None:
+        code = DatasetIssueCode.MISSING_SCORE
+        message = "Score is missing."
+    else:
+        try:
+            parsed_score = float(raw_score)
+        except ValueError:
+            code = DatasetIssueCode.INVALID_SCORE
+            message = f"Score value {raw_score!r} is not numeric."
+        else:
+            if math.isfinite(parsed_score):
+                code = DatasetIssueCode.INVALID_SCORE
+                message = f"Finite raw score {raw_score!r} has no corresponding canonical score."
+            else:
+                code = DatasetIssueCode.NONFINITE_SCORE
+                message = f"Score value {raw_score!r} is non-finite."
+    return _issue_for_rows(
+        code=code,
+        severity=DatasetIssueSeverity.ERROR,
+        message=message,
+        rows=(row,),
+        details={"raw_score": raw_score} if raw_score is not None else {},
+    )
 
 
 def _duplicate_id_issues(rows: tuple[DatasetRow, ...]) -> tuple[DatasetIssue, ...]:

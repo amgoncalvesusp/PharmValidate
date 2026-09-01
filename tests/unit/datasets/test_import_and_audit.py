@@ -27,6 +27,7 @@ from pharmvalidate.domain.datasets import (
     DatasetIssueSeverity,
     DatasetMappingResult,
     DatasetRecord,
+    DatasetRow,
 )
 
 
@@ -141,7 +142,50 @@ def test_xlsx_preview_supports_sheet_and_header_selection_without_source_changes
     ]
     assert preview.missing_counts["Score"] == 1
     assert preview.unique_class_values == ("active", "decoy")
+    assert preview.source_row_numbers == (3, 4)
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+
+
+def test_xlsx_preview_ignores_blank_rows_and_preserves_physical_row_numbers(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "blank_rows.xlsx"
+    _write_xlsx(
+        source,
+        [
+            ["Molecule_ID", "Class", "Score"],
+            ["CMP-1", "active", 2.5],
+            [None, None, None],
+            ["   ", "", None],
+            ["CMP-2", "decoy", 1.0],
+            ["   ", "", None],
+        ],
+    )
+
+    preview = preview_dataset(source, max_rows=2)
+    mapped = apply_column_mapping(
+        preview,
+        ColumnMapping(molecule_id="Molecule_ID", experimental_class="Class", score="Score"),
+    )
+
+    assert preview.row_count == 2
+    assert preview.source_row_numbers == (2, 5)
+    assert [row.source_row_number for row in mapped.rows] == [2, 5]
+    with pytest.raises(DatasetImportError, match="row limit"):
+        preview_dataset(source, max_rows=1)
+    with pytest.raises(DatasetImportError, match="source-row scan limit"):
+        preview_dataset(source, max_rows=2, max_source_rows_scanned=2)
+
+
+def test_header_only_xlsx_returns_empty_bounded_preview(tmp_path: Path) -> None:
+    source = tmp_path / "header_only.xlsx"
+    _write_xlsx(source, [["Molecule_ID", "Class", "Score"]])
+
+    preview = preview_dataset(source)
+
+    assert preview.row_count == 0
+    assert preview.source_rows == ()
+    assert preview.source_row_numbers == ()
 
 
 @pytest.mark.parametrize(
@@ -289,6 +333,100 @@ def test_mapping_reports_missing_nonfinite_and_invalid_scores(tmp_path: Path) ->
     ]
     assert mapped.model_dump_json(serialize_as_any=True)
 
+    audited = audit_dataset(mapped)
+    audited_score_issues = [
+        issue
+        for issue in audited.issues
+        if issue.code
+        in {
+            DatasetIssueCode.MISSING_SCORE,
+            DatasetIssueCode.NONFINITE_SCORE,
+            DatasetIssueCode.INVALID_SCORE,
+        }
+    ]
+    assert [(issue.code, issue.source_row_numbers) for issue in audited_score_issues] == [
+        (DatasetIssueCode.MISSING_SCORE, (2,)),
+        (DatasetIssueCode.NONFINITE_SCORE, (3,)),
+        (DatasetIssueCode.NONFINITE_SCORE, (4,)),
+        (DatasetIssueCode.INVALID_SCORE, (5,)),
+    ]
+
+
+def test_classless_pharmacophore_template_maps_without_inventing_class_issues(
+    tmp_path: Path,
+) -> None:
+    template = tmp_path / "pharmacophore_results.xlsx"
+    generate_dataset_template(DatasetTemplateKind.PHARMACOPHORE_RESULTS, template)
+    preview = preview_dataset(template, sheet_name="Pharmacophore_Results")
+    mapping = ColumnMapping(
+        molecule_id="Molecule_ID",
+        score="Score",
+        result_state="Result_State",
+    )
+
+    mapped = apply_column_mapping(preview, mapping)
+
+    assert all(row.experimental_class is None for row in mapped.rows)
+    assert not {
+        DatasetIssueCode.UNKNOWN_CLASS,
+        DatasetIssueCode.AMBIGUOUS_CLASS_MAPPING,
+        DatasetIssueCode.MISSING_CLASS,
+    }.intersection(issue.code for issue in mapped.issues)
+    assert DatasetMappingResult.model_validate_json(mapped.model_dump_json()) == mapped
+
+
+def test_raw_row_audit_preserves_score_problem_distinctions_and_deduplicates() -> None:
+    rows = (
+        DatasetRow(
+            source_row_number=2,
+            molecule_id="A",
+            experimental_class=DatasetClass.ACTIVE,
+            score=None,
+            raw_score=None,
+        ),
+        DatasetRow(
+            source_row_number=3,
+            molecule_id="B",
+            experimental_class=DatasetClass.ACTIVE,
+            score=None,
+            raw_score="not-a-number",
+        ),
+        DatasetRow(
+            source_row_number=4,
+            molecule_id="C",
+            experimental_class=DatasetClass.DECOY,
+            score=None,
+            raw_score="NaN",
+        ),
+        DatasetRow(
+            source_row_number=5,
+            molecule_id="D",
+            experimental_class=DatasetClass.DECOY,
+            score=None,
+            raw_score="infinity",
+        ),
+    )
+
+    audited = audit_dataset(rows)
+    score_issues = [
+        issue
+        for issue in audited.issues
+        if issue.code
+        in {
+            DatasetIssueCode.MISSING_SCORE,
+            DatasetIssueCode.INVALID_SCORE,
+            DatasetIssueCode.NONFINITE_SCORE,
+        }
+    ]
+
+    assert [(issue.code, issue.source_row_numbers) for issue in score_issues] == [
+        (DatasetIssueCode.MISSING_SCORE, (2,)),
+        (DatasetIssueCode.INVALID_SCORE, (3,)),
+        (DatasetIssueCode.NONFINITE_SCORE, (4,)),
+        (DatasetIssueCode.NONFINITE_SCORE, (5,)),
+    ]
+    assert len({(issue.code, issue.source_row_numbers) for issue in score_issues}) == 4
+
 
 def test_audit_detects_duplicates_structure_conflicts_missing_values_and_ratio(
     tmp_path: Path,
@@ -378,6 +516,29 @@ def test_template_generators_create_documented_formula_safe_workbooks(tmp_path: 
         data_sheet = workbook[workbook.sheetnames[1]]
         assert data_sheet.max_row >= 2
 
+    pharmacophore = load_workbook(output_dir / "pharmacophore_results_template.xlsx")
+    results = pharmacophore["Pharmacophore_Results"]
+    assert [cell.value for cell in results[1]] == [
+        "Molecule_ID",
+        "Conformer_ID",
+        "Score",
+        "Result_State",
+        "Result_Evidence",
+    ]
+    assert [results.cell(row=row, column=4).value for row in range(2, 5)] == [
+        "valid_score",
+        "no_hit",
+        "missing_failed",
+    ]
+    readme_text = "\n".join(
+        str(pharmacophore["README"].cell(row=row, column=1).value)
+        for row in range(1, pharmacophore["README"].max_row + 1)
+    )
+    assert "valid_score" in readme_text
+    assert "no_hit" in readme_text
+    assert "missing_failed" in readme_text
+    assert "formula" in readme_text.lower()
+
     custom = tmp_path / "formula_safe.xlsx"
     generate_dataset_template(
         DatasetTemplateKind.ROC_INPUT,
@@ -402,3 +563,23 @@ def test_column_mapping_rejects_reused_role_columns() -> None:
             molecule_id="Identifier",
             experimental_class="Identifier",
         )
+
+    with pytest.raises(ValidationError, match="assigned to multiple roles"):
+        ColumnMapping(
+            molecule_id="Identifier",
+            score="Observation",
+            result_state="Observation",
+        )
+
+
+def test_optional_class_mapping_is_immutable_and_json_round_trip_safe() -> None:
+    mapping = ColumnMapping(
+        molecule_id="Molecule_ID",
+        score="Score",
+        result_state="Result_State",
+    )
+
+    assert mapping.experimental_class is None
+    assert ColumnMapping.model_validate_json(mapping.model_dump_json()) == mapping
+    with pytest.raises(ValidationError):
+        mapping.result_state = "Other"

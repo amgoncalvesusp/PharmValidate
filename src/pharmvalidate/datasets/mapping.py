@@ -25,11 +25,13 @@ def apply_column_mapping(
     """Map source rows to canonical dataset rows without mutating the preview."""
 
     available = {column.name for column in dataset.columns}
-    required = {
-        "Molecule_ID": mapping.molecule_id,
+    required = {"Molecule_ID": mapping.molecule_id}
+    optional = {
         "Class": mapping.experimental_class,
+        "Score": mapping.score,
+        "Structure": mapping.structure,
+        "Result_State": mapping.result_state,
     }
-    optional = {"Score": mapping.score, "Structure": mapping.structure}
     missing = [
         f"{role}={column!r}"
         for role, column in {**required, **optional}.items()
@@ -42,18 +44,23 @@ def apply_column_mapping(
 
     rows: list[DatasetRow] = []
     issues: list[DatasetIssue] = []
-    for offset, source_values in enumerate(dataset.source_rows, start=1):
-        source_row_number = dataset.header_row + offset
+    for source_values, source_row_number in zip(
+        dataset.source_rows,
+        dataset.source_row_numbers,
+        strict=True,
+    ):
         molecule_id = _optional_text(source_values[mapping.molecule_id])
-        raw_class = source_values[mapping.experimental_class]
-        experimental_class, class_issue = _normalize_class(
-            raw_class,
-            mapping=mapping,
-            source_row_number=source_row_number,
-            molecule_id=molecule_id,
-        )
-        if class_issue is not None:
-            issues.append(class_issue)
+        experimental_class: DatasetClass | None = None
+        if mapping.experimental_class is not None:
+            raw_class = source_values[mapping.experimental_class]
+            experimental_class, class_issue = _normalize_class(
+                raw_class,
+                mapping=mapping,
+                source_row_number=source_row_number,
+                molecule_id=molecule_id,
+            )
+            if class_issue is not None:
+                issues.append(class_issue)
 
         score: float | None = None
         raw_score: str | None = None

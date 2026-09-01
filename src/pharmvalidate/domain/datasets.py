@@ -107,6 +107,7 @@ class DatasetRecord(FrozenDomainModel):
     row_count: int = Field(ge=0)
     columns: tuple[DatasetColumn, ...]
     source_rows: tuple[Mapping[str, object], ...]
+    source_row_numbers: tuple[int, ...]
     sample_rows: tuple[Mapping[str, object], ...]
     missing_counts: Mapping[str, int]
     duplicate_candidate_ids: tuple[str, ...] = ()
@@ -169,6 +170,12 @@ class DatasetRecord(FrozenDomainModel):
     def _validate_preview_consistency(self) -> DatasetRecord:
         if self.row_count != len(self.source_rows):
             raise ValueError("row_count must match the number of source rows.")
+        if len(self.source_row_numbers) != self.row_count:
+            raise ValueError("source_row_numbers must identify every source row exactly once.")
+        if any(row_number <= self.header_row for row_number in self.source_row_numbers):
+            raise ValueError("Source row numbers must occur after the header row.")
+        if tuple(sorted(set(self.source_row_numbers))) != self.source_row_numbers:
+            raise ValueError("Source row numbers must be unique and strictly increasing.")
         if len(self.sample_rows) > self.row_count:
             raise ValueError("sample_rows cannot contain more rows than the source dataset.")
         column_names = tuple(column.name for column in self.columns)
@@ -196,13 +203,20 @@ class DatasetRecord(FrozenDomainModel):
 
 class ColumnMapping(FrozenDomainModel):
     molecule_id: str
-    experimental_class: str
+    experimental_class: str | None = None
     score: str | None = None
     structure: str | None = None
+    result_state: str | None = None
     class_aliases: Mapping[str, DatasetClass] = Field(default_factory=dict)
     class_mapping_confirmed: bool = False
 
-    @field_validator("molecule_id", "experimental_class", "score", "structure")
+    @field_validator(
+        "molecule_id",
+        "experimental_class",
+        "score",
+        "structure",
+        "result_state",
+    )
     @classmethod
     def _normalize_column_name(cls, value: str | None) -> str | None:
         if value is None:
@@ -245,13 +259,16 @@ class ColumnMapping(FrozenDomainModel):
     def _reject_reused_columns(self) -> ColumnMapping:
         roles = [
             self.molecule_id,
-            self.experimental_class,
+            *([self.experimental_class] if self.experimental_class is not None else []),
             *([self.score] if self.score is not None else []),
             *([self.structure] if self.structure is not None else []),
+            *([self.result_state] if self.result_state is not None else []),
         ]
         normalized = [column.casefold() for column in roles]
         if len(set(normalized)) != len(normalized):
             raise ValueError("A source column cannot be assigned to multiple roles.")
+        if self.experimental_class is None and (self.class_aliases or self.class_mapping_confirmed):
+            raise ValueError("Class aliases and confirmation require an experimental_class column.")
         return self
 
     @field_serializer("class_aliases")
