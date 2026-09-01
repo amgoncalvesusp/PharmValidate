@@ -21,6 +21,13 @@ from .io import (
     UnsupportedFormatError,
     parse_molecules,
 )
+from .lineage import (
+    ResolvedSmiles2DockingImportMapping,
+    Smiles2DockingExportRow,
+    Smiles2DockingImportError,
+    Smiles2DockingImportMapping,
+    Smiles2DockingImportResult,
+)
 from .stereochemistry import count_defined_stereocenters, has_defined_stereochemistry
 
 __all__ = [
@@ -37,6 +44,11 @@ __all__ = [
     "ParseFailureCode",
     "ParseOutcome",
     "ParsedMolecule",
+    "ResolvedSmiles2DockingImportMapping",
+    "Smiles2DockingExportRow",
+    "Smiles2DockingImportError",
+    "Smiles2DockingImportMapping",
+    "Smiles2DockingImportResult",
     "SourceFormat",
     "SourceLocator",
     "UnsupportedFormatError",
