@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Sequence
 from types import MappingProxyType
@@ -11,7 +12,10 @@ from rdkit.Chem.rdchem import Mol
 from rdkit.Geometry import Point3D
 
 from pharmvalidate.chemistry import coverage as coverage_module
-from pharmvalidate.chemistry.coverage import analyze_conformer_coverage
+from pharmvalidate.chemistry.coverage import (
+    ConformerCoverageResult,
+    analyze_conformer_coverage,
+)
 
 
 def _attempt_mutation(target: object, key: object, value: object) -> None:
@@ -45,10 +49,9 @@ def _ensemble_from_positions(
     return ensemble
 
 
-def test_conformer_coverage_clusters_two_synthetic_geometry_groups() -> None:
-    molecule = _molecule_from_smiles("CCCC")
-    ensemble = _ensemble_from_positions(
-        molecule,
+def _two_group_ensemble() -> Chem.Mol:
+    return _ensemble_from_positions(
+        _molecule_from_smiles("CCCC"),
         (
             (
                 (0.00, 0.00, 0.00),
@@ -77,16 +80,24 @@ def test_conformer_coverage_clusters_two_synthetic_geometry_groups() -> None:
         ),
     )
 
+
+def test_conformer_coverage_clusters_two_synthetic_geometry_groups() -> None:
+    ensemble = _two_group_ensemble()
+
     result = analyze_conformer_coverage(ensemble, [3, 1, 2, 0], [0.10, 0.20])
 
     assert result.total_conformers == 4
-    assert result.conformer_ids == (0, 1, 2, 3)
+    assert result.conformer_ids == (3, 1, 2, 0)
     assert result.thresholds == (0.1, 0.2)
     assert result.heavy_atom_count == 4
     assert result.approximate is False
     assert result.method == "exact_pairwise"
+    assert result.symmetry_policy == "symmetry_aware_automorphism_search"
+    assert result.atom_mapping_policy == "symmetry_aware_heavy_atom_automorphism"
     assert result.pairwise_rmsd_matrix is None
     assert isinstance(result.metadata, MappingProxyType)
+    assert result.model_dump()["metadata"]["atom_mapping_policy"] == result.atom_mapping_policy
+    assert result.model_dump()["metadata"]["conformer_id_order"] == "caller_supplied_unique_input"
 
     exact_small = result.summaries[0]
     relaxed = result.summaries[1]
@@ -95,14 +106,60 @@ def test_conformer_coverage_clusters_two_synthetic_geometry_groups() -> None:
     assert exact_small.unique_conformers == 2
     assert exact_small.cluster_count == 2
     assert exact_small.cluster_sizes == (2, 2)
+    assert exact_small.cluster_representative_ids == (3, 1)
     assert exact_small.largest_cluster_fraction == pytest.approx(0.5)
-    assert exact_small.coverage_growth == (1, 1, 2, 2)
+    assert exact_small.coverage_growth == (1, 2, 2, 2)
 
     assert relaxed.threshold == pytest.approx(0.20)
     assert relaxed.unique_conformers == 2
     assert relaxed.cluster_count == 2
     assert relaxed.cluster_sizes == (2, 2)
-    assert relaxed.coverage_growth == (1, 1, 2, 2)
+    assert relaxed.cluster_representative_ids == (3, 1)
+    assert relaxed.coverage_growth == (1, 2, 2, 2)
+
+
+def test_exact_mode_preserves_caller_order_for_growth_and_representatives() -> None:
+    ensemble = _two_group_ensemble()
+
+    grouped = analyze_conformer_coverage(
+        ensemble,
+        [0, 1, 2, 3],
+        [0.10],
+        include_pairwise_matrix=True,
+    )
+    interleaved = analyze_conformer_coverage(
+        ensemble,
+        [1, 2, 0, 3],
+        [0.10],
+        include_pairwise_matrix=True,
+    )
+
+    grouped_summary = grouped.summaries[0]
+    interleaved_summary = interleaved.summaries[0]
+
+    assert grouped.conformer_ids == (0, 1, 2, 3)
+    assert interleaved.conformer_ids == (1, 2, 0, 3)
+    assert grouped_summary.cluster_count == interleaved_summary.cluster_count == 2
+    assert grouped_summary.cluster_sizes == interleaved_summary.cluster_sizes == (2, 2)
+    assert grouped_summary.cluster_representative_ids == (0, 2)
+    assert interleaved_summary.cluster_representative_ids == (1, 2)
+    assert grouped_summary.coverage_growth == (1, 1, 2, 2)
+    assert interleaved_summary.coverage_growth == (1, 2, 2, 2)
+    assert grouped.pairwise_rmsd_matrix is not None
+    assert interleaved.pairwise_rmsd_matrix is not None
+    assert sorted(
+        {
+            round(grouped.pairwise_rmsd_matrix[row][column], 6)
+            for row in range(len(grouped.pairwise_rmsd_matrix))
+            for column in range(row + 1, len(grouped.pairwise_rmsd_matrix))
+        }
+    ) == sorted(
+        {
+            round(interleaved.pairwise_rmsd_matrix[row][column], 6)
+            for row in range(len(interleaved.pairwise_rmsd_matrix))
+            for column in range(row + 1, len(interleaved.pairwise_rmsd_matrix))
+        }
+    )
 
 
 def test_conformer_coverage_excludes_hydrogens_from_rmsd() -> None:
@@ -159,12 +216,16 @@ def test_exact_mode_is_symmetry_aware_and_input_order_independent() -> None:
         include_pairwise_matrix=True,
     )
 
-    assert first.conformer_ids == (0, 1)
+    assert first.conformer_ids == (1, 0)
     assert second.conformer_ids == (0, 1)
-    assert first.summaries == second.summaries
-    assert first.summaries[0].cluster_count == 1
-    assert first.summaries[0].coverage_growth == (1, 1)
-    assert first.symmetry_policy == "exact_best_rms_automorphism_search"
+    assert first.summaries[0].cluster_count == second.summaries[0].cluster_count == 1
+    assert first.summaries[0].cluster_sizes == second.summaries[0].cluster_sizes == (2,)
+    assert first.summaries[0].cluster_representative_ids == (1,)
+    assert second.summaries[0].cluster_representative_ids == (0,)
+    assert first.summaries[0].coverage_growth == second.summaries[0].coverage_growth == (1, 1)
+    assert first.symmetry_policy == "symmetry_aware_automorphism_search"
+    assert first.atom_mapping_policy == "symmetry_aware_heavy_atom_automorphism"
+    assert first.model_dump()["metadata"]["symmetry_policy"] == "symmetry_aware_automorphism_search"
     assert first.pairwise_rmsd_matrix == (
         (0.0, pytest.approx(0.0)),
         (pytest.approx(0.0), 0.0),
@@ -244,10 +305,15 @@ def test_large_ensemble_uses_bounded_approximation_without_exact_matrix(
 
     assert result.approximate is True
     assert result.method == "approximate_streaming_leader"
-    assert result.symmetry_policy == "index_aligned_heavy_atom_mapping"
+    assert result.symmetry_policy == "symmetry_not_claimed"
+    assert result.atom_mapping_policy == "index_aligned_heavy_atom_mapping"
+    assert result.conformer_ids == tuple(range(17, -1, -1))
     assert result.pairwise_rmsd_matrix is None
     assert result.metadata["approximation_seed"] == 19
     assert result.metadata["approximation_sample_strategy"] == "streaming_without_downsampling"
+    assert result.model_dump()["metadata"]["atom_mapping_policy"] == (
+        "index_aligned_heavy_atom_mapping"
+    )
     assert distance_calls <= (result.total_conformers - 1) * len(result.summaries)
 
 
@@ -277,3 +343,33 @@ def test_conformer_coverage_result_is_json_safe_and_immutable() -> None:
         dumped["pairwise_rmsd_matrix"][1][0]
     )
     assert round_trip.model_dump() == dumped
+
+
+def test_conformer_coverage_result_rejects_asymmetric_pairwise_matrix_json() -> None:
+    payload = {
+        "total_conformers": 2,
+        "conformer_ids": [0, 1],
+        "thresholds": [0.1],
+        "heavy_atom_count": 2,
+        "approximate": False,
+        "method": "exact_pairwise",
+        "symmetry_policy": "symmetry_aware_automorphism_search",
+        "atom_selection_policy": "heavy_atoms_only",
+        "atom_mapping_policy": "symmetry_aware_heavy_atom_automorphism",
+        "summaries": [
+            {
+                "threshold": 0.1,
+                "unique_conformers": 1,
+                "cluster_count": 1,
+                "cluster_sizes": [2],
+                "cluster_representative_ids": [0],
+                "largest_cluster_fraction": 1.0,
+                "coverage_growth": [1, 1],
+            }
+        ],
+        "pairwise_rmsd_matrix": [[0.0, 0.1], [0.1001, 0.0]],
+        "metadata": {"matrix_available": True},
+    }
+
+    with pytest.raises(ValueError, match="pairwise_rmsd_matrix must be symmetric"):
+        ConformerCoverageResult.model_validate_json(json.dumps(payload))

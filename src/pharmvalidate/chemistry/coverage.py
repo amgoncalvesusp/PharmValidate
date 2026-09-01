@@ -13,10 +13,13 @@ from rdkit.Chem.rdchem import Mol
 from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 
 CoverageMethod = Literal["exact_pairwise", "approximate_streaming_leader"]
-SymmetryPolicy = Literal[
-    "exact_best_rms_automorphism_search",
+AtomMappingPolicy = Literal[
+    "symmetry_aware_heavy_atom_automorphism",
     "index_aligned_heavy_atom_mapping",
 ]
+SymmetryPolicy = Literal["symmetry_aware_automorphism_search", "symmetry_not_claimed"]
+
+_PAIRWISE_MATRIX_ABS_TOLERANCE = 1e-9
 
 
 class ConformerCoverageThresholdSummary(FrozenDomainModel):
@@ -127,7 +130,7 @@ class ConformerCoverageResult(FrozenDomainModel):
     method: CoverageMethod
     symmetry_policy: SymmetryPolicy
     atom_selection_policy: Literal["heavy_atoms_only"] = "heavy_atoms_only"
-    atom_mapping_policy: Literal["canonical_heavy_atom_order"] = "canonical_heavy_atom_order"
+    atom_mapping_policy: AtomMappingPolicy
     summaries: tuple[ConformerCoverageThresholdSummary, ...]
     pairwise_rmsd_matrix: tuple[tuple[float, ...], ...] | None = None
     metadata: Mapping[str, object] = Field(default_factory=dict)
@@ -257,8 +260,21 @@ class ConformerCoverageResult(FrozenDomainModel):
                 raise ValueError(
                     "pairwise_rmsd_matrix must be square with " "total_conformers columns."
                 )
-            if not math.isclose(row[row_index], 0.0, abs_tol=1e-9):
+            if not math.isclose(
+                row[row_index],
+                0.0,
+                rel_tol=0.0,
+                abs_tol=_PAIRWISE_MATRIX_ABS_TOLERANCE,
+            ):
                 raise ValueError("pairwise_rmsd_matrix diagonal must be zero.")
+            for column_index in range(row_index + 1, self.total_conformers):
+                if not math.isclose(
+                    row[column_index],
+                    self.pairwise_rmsd_matrix[column_index][row_index],
+                    rel_tol=0.0,
+                    abs_tol=_PAIRWISE_MATRIX_ABS_TOLERANCE,
+                ):
+                    raise ValueError("pairwise_rmsd_matrix must be symmetric within tolerance.")
 
         return self
 
@@ -287,6 +303,7 @@ def analyze_conformer_coverage(
 
     approximate = len(normalized_ids) > normalized_max_exact_conformers
     if approximate:
+        atom_mapping_policy: AtomMappingPolicy = "index_aligned_heavy_atom_mapping"
         summaries = tuple(
             _streaming_leader_summary(
                 selected_heavy_ensemble,
@@ -297,15 +314,19 @@ def analyze_conformer_coverage(
         )
         pairwise_rmsd_matrix = None
         method: CoverageMethod = "approximate_streaming_leader"
-        symmetry_policy: SymmetryPolicy = "index_aligned_heavy_atom_mapping"
+        symmetry_policy: SymmetryPolicy = "symmetry_not_claimed"
         metadata = _approximate_metadata(
             total_conformers=len(normalized_ids),
             threshold_count=len(normalized_thresholds),
             max_exact_conformers=normalized_max_exact_conformers,
             approximation_seed=approximation_seed,
             include_pairwise_matrix=include_pairwise_matrix,
+            method=method,
+            symmetry_policy=symmetry_policy,
+            atom_mapping_policy=atom_mapping_policy,
         )
     else:
+        atom_mapping_policy = "symmetry_aware_heavy_atom_automorphism"
         pairwise_matrix_data = _pairwise_distance_matrix(selected_heavy_ensemble, normalized_ids)
         summaries = tuple(
             _matrix_cluster_summary(
@@ -319,12 +340,15 @@ def analyze_conformer_coverage(
             _freeze_matrix(pairwise_matrix_data) if include_pairwise_matrix else None
         )
         method = "exact_pairwise"
-        symmetry_policy = "exact_best_rms_automorphism_search"
+        symmetry_policy = "symmetry_aware_automorphism_search"
         metadata = _exact_metadata(
             total_conformers=len(normalized_ids),
             threshold_count=len(normalized_thresholds),
             max_exact_conformers=normalized_max_exact_conformers,
             include_pairwise_matrix=include_pairwise_matrix,
+            method=method,
+            symmetry_policy=symmetry_policy,
+            atom_mapping_policy=atom_mapping_policy,
         )
 
     return ConformerCoverageResult(
@@ -336,7 +360,7 @@ def analyze_conformer_coverage(
         method=method,
         symmetry_policy=symmetry_policy,
         atom_selection_policy="heavy_atoms_only",
-        atom_mapping_policy="canonical_heavy_atom_order",
+        atom_mapping_policy=atom_mapping_policy,
         summaries=summaries,
         pairwise_rmsd_matrix=pairwise_rmsd_matrix,
         metadata=metadata,
@@ -368,15 +392,13 @@ def _normalize_conformer_ids(molecule: Mol, conformer_ids: Sequence[int]) -> tup
     if len(set(normalized_ids)) != len(normalized_ids):
         raise ValueError("conformer_ids must be unique.")
 
-    ordered_ids = tuple(sorted(normalized_ids))
-
-    for conformer_id in ordered_ids:
+    for conformer_id in normalized_ids:
         try:
             molecule.GetConformer(conformer_id)
         except ValueError as exc:
             raise ValueError(f"conformer_id {conformer_id} was not found in the molecule.") from exc
 
-    return ordered_ids
+    return tuple(normalized_ids)
 
 
 def _normalize_thresholds(thresholds: Sequence[float]) -> tuple[float, ...]:
@@ -590,15 +612,21 @@ def _exact_metadata(
     threshold_count: int,
     max_exact_conformers: int,
     include_pairwise_matrix: bool,
+    method: CoverageMethod,
+    symmetry_policy: SymmetryPolicy,
+    atom_mapping_policy: AtomMappingPolicy,
 ) -> Mapping[str, object]:
     return MappingProxyType(
         {
-            "conformer_id_order": "ascending_unique_input",
+            "atom_mapping_policy": atom_mapping_policy,
+            "conformer_id_order": "caller_supplied_unique_input",
             "distance_kernel": "rdkit.Chem.rdMolAlign.GetBestRMS",
             "distance_scope": "heavy_atoms_only",
             "include_pairwise_matrix": include_pairwise_matrix,
             "matrix_available": include_pairwise_matrix,
             "max_exact_conformers": max_exact_conformers,
+            "method": method,
+            "symmetry_policy": symmetry_policy,
             "threshold_count": threshold_count,
             "total_conformers": total_conformers,
         }
@@ -612,6 +640,9 @@ def _approximate_metadata(
     max_exact_conformers: int,
     approximation_seed: int,
     include_pairwise_matrix: bool,
+    method: CoverageMethod,
+    symmetry_policy: SymmetryPolicy,
+    atom_mapping_policy: AtomMappingPolicy,
 ) -> Mapping[str, object]:
     return MappingProxyType(
         {
@@ -619,12 +650,15 @@ def _approximate_metadata(
             "approximation_provenance": "triggered_by_max_exact_conformers_guard",
             "approximation_sample_strategy": "streaming_without_downsampling",
             "approximation_seed": approximation_seed,
-            "conformer_id_order": "ascending_unique_input",
+            "atom_mapping_policy": atom_mapping_policy,
+            "conformer_id_order": "caller_supplied_unique_input",
             "distance_kernel": "rdkit.Chem.rdMolAlign.GetAlignmentTransform",
             "distance_scope": "heavy_atoms_only",
             "include_pairwise_matrix": include_pairwise_matrix,
             "matrix_available": False,
             "max_exact_conformers": max_exact_conformers,
+            "method": method,
+            "symmetry_policy": symmetry_policy,
             "threshold_count": threshold_count,
             "total_conformers": total_conformers,
         }
