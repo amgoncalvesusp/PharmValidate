@@ -10,6 +10,10 @@ from urllib.parse import urlparse
 import pytest
 from pydantic import ValidationError
 
+from pharmvalidate.validation.reference_contracts import (
+    FROZEN_ORACLE_CATALOG_SHA256,
+    canonical_catalog_sha256,
+)
 from pharmvalidate.validation.reference_registry import (
     METRIC_REGISTRY,
     REQUIRED_METRIC_COVERAGE,
@@ -64,15 +68,27 @@ def _catalog_payload() -> dict[str, object]:
 
 
 def _dataset_inputs(payload: dict[str, object], dataset_id: str) -> dict[str, object]:
+    return cast(dict[str, object], _dataset_payload(payload, dataset_id)["inputs"])
+
+
+def _dataset_payload(payload: dict[str, object], dataset_id: str) -> dict[str, object]:
     datasets = payload.get("datasets")
     assert isinstance(datasets, list)
     for item in datasets:
         assert isinstance(item, dict)
         if item.get("id") == dataset_id:
-            inputs = item.get("inputs")
-            assert isinstance(inputs, dict)
-            return cast(dict[str, object], inputs)
+            return cast(dict[str, object], item)
     raise AssertionError(f"Unknown test oracle dataset {dataset_id!r}.")
+
+
+def _source_payload(payload: dict[str, object], source_id: str) -> dict[str, object]:
+    sources = payload.get("sources")
+    assert isinstance(sources, list)
+    for item in sources:
+        assert isinstance(item, dict)
+        if item.get("id") == source_id:
+            return cast(dict[str, object], item)
+    raise AssertionError(f"Unknown test oracle source {source_id!r}.")
 
 
 def test_registry_has_stable_versioned_ids_and_complete_required_mapping() -> None:
@@ -234,6 +250,32 @@ def test_oracle_values_freeze_independent_expected_results() -> None:
     assert MetricId.AAC in aac.blocked_metrics
 
 
+def test_classification_oracle_counts_and_mcc_are_independently_recomputed() -> None:
+    catalog = load_oracle_catalog(REFERENCE_PATH)
+    dataset = next(item for item in catalog.datasets if item.id == "classification-threshold-v1")
+    labels = cast(tuple[int, ...], dataset.inputs["y_true"])
+    scores = cast(tuple[float, ...], dataset.inputs["scores"])
+    threshold = cast(float, dataset.inputs["threshold"])
+    direction = dataset.inputs["score_direction"]
+    predictions = tuple(
+        int(score >= threshold) if direction == "higher_is_better" else int(score <= threshold)
+        for score in scores
+    )
+    tp = sum(label == 1 and prediction == 1 for label, prediction in zip(labels, predictions))
+    tn = sum(label == 0 and prediction == 0 for label, prediction in zip(labels, predictions))
+    fp = sum(label == 0 and prediction == 1 for label, prediction in zip(labels, predictions))
+    fn = sum(label == 1 and prediction == 0 for label, prediction in zip(labels, predictions))
+    denominator = math.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
+    mcc = (tp * tn - fp * fn) / denominator
+
+    assert (tp, tn, fp, fn) == (1, 2, 0, 1)
+    assert dataset.expected[MetricId.TRUE_POSITIVES] == tp
+    assert dataset.expected[MetricId.TRUE_NEGATIVES] == tn
+    assert dataset.expected[MetricId.FALSE_POSITIVES] == fp
+    assert dataset.expected[MetricId.FALSE_NEGATIVES] == fn
+    assert dataset.expected[MetricId.MCC] == pytest.approx(mcc, abs=1e-15)
+
+
 def test_registry_and_catalog_are_deeply_immutable() -> None:
     entry = lookup_metric(MetricId.EF_1_PERCENT)
     with pytest.raises(TypeError):
@@ -369,6 +411,100 @@ def test_oracle_schema_rejects_missing_or_unexpected_input_keys(
     _dataset_inputs(payload, dataset_id)["unexpected"] = 1
     with pytest.raises(ValidationError):
         MetricOracleCatalog.model_validate(payload)
+
+
+def test_catalog_rejects_unknown_or_swapped_dataset_ids() -> None:
+    payload = _catalog_payload()
+    _dataset_payload(payload, "ranking-core-v1")["id"] = "unknown-ranking-v1"
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    payload = _catalog_payload()
+    ranking = _dataset_payload(payload, "ranking-core-v1")
+    classification = _dataset_payload(payload, "classification-threshold-v1")
+    ranking["id"], classification["id"] = classification["id"], ranking["id"]
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+
+def test_catalog_rejects_source_assignment_and_metric_family_swaps() -> None:
+    payload = _catalog_payload()
+    _dataset_payload(payload, "ranking-core-v1")["source_ids"] = ["manual-rational-2026-09-01"]
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    payload = _catalog_payload()
+    ranking = _dataset_payload(payload, "ranking-core-v1")
+    classification = _dataset_payload(payload, "classification-threshold-v1")
+    for field in ("inputs", "expected", "tolerances", "auxiliary_expected", "blocked_metrics"):
+        ranking[field], classification[field] = classification[field], ranking[field]
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "drifted_value"),
+    [
+        ("kind", "publication"),
+        ("name", "Changed source name"),
+        ("version", "1.8.1"),
+        ("citation", "Changed but superficially valid citation."),
+        ("url", "https://example.org/changed"),
+        ("accessed_on", "2026-09-02"),
+    ],
+)
+def test_catalog_rejects_frozen_source_provenance_drift(
+    field: str,
+    drifted_value: str,
+) -> None:
+    payload = _catalog_payload()
+    _source_payload(payload, "scikit-learn-1.8.0")[field] = drifted_value
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "field", "drifted_value"),
+    [
+        ("classification-threshold-v1", "threshold", 0.4),
+        ("ranking-core-v1", "scores", [0.1, 0.4, 0.36, 0.8]),
+    ],
+)
+def test_loader_rejects_structurally_valid_frozen_input_drift(
+    tmp_path: Path,
+    dataset_id: str,
+    field: str,
+    drifted_value: object,
+) -> None:
+    payload = _catalog_payload()
+    _dataset_inputs(payload, dataset_id)[field] = drifted_value
+    drifted = tmp_path / "drifted.json"
+    drifted.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen scientific snapshot"):
+        load_oracle_catalog(drifted)
+
+
+def test_loader_rejects_expected_value_drift_and_accepts_whitespace_changes(tmp_path: Path) -> None:
+    payload = _catalog_payload()
+    classification = _dataset_payload(payload, "classification-threshold-v1")
+    expected = cast(dict[str, object], classification["expected"])
+    expected[MetricId.MCC.value] = 0.5
+    drifted = tmp_path / "expected-drift.json"
+    drifted.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen scientific snapshot"):
+        load_oracle_catalog(drifted)
+
+    reformatted = tmp_path / "reformatted.json"
+    reformatted.write_text(json.dumps(_catalog_payload(), indent=4), encoding="utf-8")
+    assert load_oracle_catalog(reformatted) == load_oracle_catalog(REFERENCE_PATH)
+
+
+def test_frozen_catalog_digest_is_canonical_and_hardcoded() -> None:
+    payload = _catalog_payload()
+    assert FROZEN_ORACLE_CATALOG_SHA256 == (
+        "19353f767ba1b82f058269e65ea63ca7fb81ceafd294648fad419691bc0e7561"
+    )
+    assert canonical_catalog_sha256(payload) == FROZEN_ORACLE_CATALOG_SHA256
 
 
 def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:

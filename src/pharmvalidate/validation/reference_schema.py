@@ -442,6 +442,9 @@ class MetricOracleCatalog(FrozenRegistryModel):
         ]
         if len(covered) != len(set(covered)) or set(covered) != set(MetricId):
             raise ValueError("Oracle coverage must match every metric exactly once.")
+        from .reference_contracts import validate_catalog_contracts
+
+        validate_catalog_contracts(self)
         return self
 
 

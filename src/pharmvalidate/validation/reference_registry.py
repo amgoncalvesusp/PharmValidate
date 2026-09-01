@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from .reference_contracts import FROZEN_ORACLE_CATALOG_SHA256, canonical_catalog_sha256
 from .reference_schema import (
     ORACLE_SCHEMA_VERSION,
     MetricAvailability,
@@ -579,6 +580,11 @@ def load_oracle_catalog(path: Path) -> MetricOracleCatalog:
         parse_constant=_reject_json_constant,
         object_pairs_hook=_reject_duplicate_json_keys,
     )
+    if canonical_catalog_sha256(parsed) != FROZEN_ORACLE_CATALOG_SHA256:
+        raise ValueError(
+            "Metric oracle catalog does not match the frozen scientific snapshot; "
+            "scientific changes require a schema/version and contract update."
+        )
     catalog = MetricOracleCatalog.model_validate(parsed)
     _validate_catalog_against_registry(catalog)
     return catalog
