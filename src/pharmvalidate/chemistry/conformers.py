@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 from pydantic import (
     ConfigDict,
     Field,
+    PrivateAttr,
     ValidationInfo,
     field_serializer,
     field_validator,
@@ -148,7 +149,13 @@ class ConformerGenerationResult(FrozenDomainModel):
     conformer_ids: tuple[int, ...] = ()
     warnings: tuple[ConformerGenerationWarning, ...] = ()
     metadata: Mapping[str, object] = Field(default_factory=dict)
-    molecule: Mol | None = Field(default=None, exclude=True, repr=False)
+    _ensemble_molecule: Mol | None = PrivateAttr(default=None)
+
+    @property
+    def molecule(self) -> Mol | None:
+        if self._ensemble_molecule is None:
+            return None
+        return Chem.Mol(self._ensemble_molecule)
 
     @field_validator(
         "requested_count",
@@ -320,28 +327,30 @@ def generate_conformers(
 
     if config.minimization == "none":
         output_molecule = _copy_with_selected_conformers(working_molecule, unique_ids)
-        return ConformerGenerationResult(
-            requested_count=config.max_conformers,
-            embedded_count=len(embedded_ids),
-            unique_count=len(unique_ids),
-            minimized_count=0,
-            minimization_failure_count=0,
-            final_count=len(unique_ids),
-            minimization_method="none",
-            energy_window_kcal=config.energy_window_kcal,
-            energy_kcal_mol=None,
-            delta_energy_kcal_mol=None,
-            conformer_ids=_collect_conformer_ids(output_molecule),
-            warnings=(),
-            metadata=_result_metadata(
-                config,
-                len(embedded_ids),
-                len(unique_ids),
-                0,
-                0,
-                len(unique_ids),
+        return _attach_ensemble_molecule(
+            ConformerGenerationResult(
+                requested_count=config.max_conformers,
+                embedded_count=len(embedded_ids),
+                unique_count=len(unique_ids),
+                minimized_count=0,
+                minimization_failure_count=0,
+                final_count=len(unique_ids),
+                minimization_method="none",
+                energy_window_kcal=config.energy_window_kcal,
+                energy_kcal_mol=None,
+                delta_energy_kcal_mol=None,
+                conformer_ids=_collect_conformer_ids(output_molecule),
+                warnings=(),
+                metadata=_result_metadata(
+                    config,
+                    len(embedded_ids),
+                    len(unique_ids),
+                    0,
+                    0,
+                    len(unique_ids),
+                ),
             ),
-            molecule=output_molecule,
+            output_molecule,
         )
 
     selected_force_field = _select_force_field(working_molecule, config.minimization)
@@ -402,28 +411,30 @@ def generate_conformers(
     output_molecule = _copy_with_selected_conformers(working_molecule, retained_ids)
     final_count = len(retained_ids)
 
-    return ConformerGenerationResult(
-        requested_count=config.max_conformers,
-        embedded_count=len(embedded_ids),
-        unique_count=len(unique_ids),
-        minimized_count=len(minimized_ids),
-        minimization_failure_count=minimization_failures,
-        final_count=final_count,
-        minimization_method=cast(ResolvedMinimizationMethod, selected_force_field.method),
-        energy_window_kcal=config.energy_window_kcal,
-        energy_kcal_mol=tuple(retained_energies),
-        delta_energy_kcal_mol=tuple(retained_delta_energies),
-        conformer_ids=_collect_conformer_ids(output_molecule),
-        warnings=(),
-        metadata=_result_metadata(
-            config,
-            len(embedded_ids),
-            len(unique_ids),
-            len(minimized_ids),
-            minimization_failures,
-            final_count,
+    return _attach_ensemble_molecule(
+        ConformerGenerationResult(
+            requested_count=config.max_conformers,
+            embedded_count=len(embedded_ids),
+            unique_count=len(unique_ids),
+            minimized_count=len(minimized_ids),
+            minimization_failure_count=minimization_failures,
+            final_count=final_count,
+            minimization_method=cast(ResolvedMinimizationMethod, selected_force_field.method),
+            energy_window_kcal=config.energy_window_kcal,
+            energy_kcal_mol=tuple(retained_energies),
+            delta_energy_kcal_mol=tuple(retained_delta_energies),
+            conformer_ids=_collect_conformer_ids(output_molecule),
+            warnings=(),
+            metadata=_result_metadata(
+                config,
+                len(embedded_ids),
+                len(unique_ids),
+                len(minimized_ids),
+                minimization_failures,
+                final_count,
+            ),
         ),
-        molecule=output_molecule,
+        output_molecule,
     )
 
 
@@ -546,34 +557,45 @@ def _handle_force_field_unavailable(
         details={"minimization": config.minimization, "retained_count": len(unique_ids)},
     )
 
-    return ConformerGenerationResult(
-        requested_count=config.max_conformers,
-        embedded_count=len(embedded_ids),
-        unique_count=len(unique_ids),
-        minimized_count=0,
-        minimization_failure_count=len(unique_ids),
-        final_count=len(unique_ids),
-        minimization_method=None,
-        energy_window_kcal=config.energy_window_kcal,
-        energy_kcal_mol=None,
-        delta_energy_kcal_mol=None,
-        conformer_ids=_collect_conformer_ids(output_molecule),
-        warnings=(warning,),
-        metadata=_result_metadata(
-            config,
-            len(embedded_ids),
-            len(unique_ids),
-            0,
-            len(unique_ids),
-            len(unique_ids),
+    return _attach_ensemble_molecule(
+        ConformerGenerationResult(
+            requested_count=config.max_conformers,
+            embedded_count=len(embedded_ids),
+            unique_count=len(unique_ids),
+            minimized_count=0,
+            minimization_failure_count=len(unique_ids),
+            final_count=len(unique_ids),
+            minimization_method=None,
+            energy_window_kcal=config.energy_window_kcal,
+            energy_kcal_mol=None,
+            delta_energy_kcal_mol=None,
+            conformer_ids=_collect_conformer_ids(output_molecule),
+            warnings=(warning,),
+            metadata=_result_metadata(
+                config,
+                len(embedded_ids),
+                len(unique_ids),
+                0,
+                len(unique_ids),
+                len(unique_ids),
+            ),
         ),
-        molecule=output_molecule,
+        output_molecule,
     )
 
 
 def _delta_energies(energies: Sequence[float]) -> list[float]:
     minimum_energy = min(energies)
     return [energy - minimum_energy for energy in energies]
+
+
+def _attach_ensemble_molecule(
+    result: ConformerGenerationResult,
+    molecule: Mol | None,
+) -> ConformerGenerationResult:
+    if molecule is not None:
+        object.__setattr__(result, "_ensemble_molecule", Chem.Mol(molecule))
+    return result
 
 
 def _copy_with_selected_conformers(molecule: Mol, selected_ids: Sequence[int]) -> Mol:

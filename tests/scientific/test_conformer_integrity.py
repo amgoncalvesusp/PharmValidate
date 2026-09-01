@@ -44,7 +44,7 @@ def _atom_charge_signature(molecule: Chem.Mol) -> tuple[int, ...]:
     return tuple(atom.GetFormalCharge() for atom in molecule.GetAtoms())
 
 
-def _assigned_stereo_signature(molecule: Chem.Mol) -> tuple[tuple[str, int, str], ...]:
+def _stereo_signature(molecule: Chem.Mol) -> tuple[tuple[str, int, str], ...]:
     working = Chem.Mol(molecule)
     Chem.AssignStereochemistry(working, cleanIt=False, force=True)
 
@@ -58,6 +58,14 @@ def _assigned_stereo_signature(molecule: Chem.Mol) -> tuple[tuple[str, int, str]
         stereo = bond.GetStereo()
         if stereo is not Chem.rdchem.BondStereo.STEREONONE:
             entries.append(("bond", bond.GetIdx(), str(stereo)))
+    for element in Chem.FindPotentialStereo(working):
+        entries.append(
+            (
+                "potential",
+                int(element.centeredOn),
+                f"{element.type}:{element.descriptor}:{element.specified}",
+            )
+        )
     return tuple(sorted(entries))
 
 
@@ -66,6 +74,7 @@ def _assigned_stereo_signature(molecule: Chem.Mol) -> tuple[tuple[str, int, str]
     [
         (_load_molecule(FIXTURES_ROOT / "lactic_acid_chiral.sdf"), "chiral"),
         (_load_molecule(FIXTURES_ROOT / "methylammonium_charged.sdf"), "charged"),
+        (_molecule_from_smiles("CC(F)Cl"), "undefined-tetrahedral"),
         (_molecule_from_smiles("F/C=C/F"), "defined-ez"),
         (_molecule_from_smiles("FC=CF"), "undefined-ez"),
     ],
@@ -90,4 +99,4 @@ def test_conformer_generation_preserves_graph_charge_and_stereochemistry(
     assert output.GetNumAtoms() == molecule.GetNumAtoms(), label
     assert _bond_signature(output) == _bond_signature(molecule), label
     assert _atom_charge_signature(output) == _atom_charge_signature(molecule), label
-    assert _assigned_stereo_signature(output) == _assigned_stereo_signature(molecule), label
+    assert _stereo_signature(output) == _stereo_signature(molecule), label

@@ -8,7 +8,9 @@ import pytest
 from pydantic import ValidationError
 from rdkit import Chem
 from rdkit.Chem import rdMolAlign
+from rdkit.Geometry import Point3D
 
+from pharmvalidate.chemistry import conformers as conformers_module
 from pharmvalidate.chemistry.conformers import (
     ConformerGenerationConfig,
     ConformerGenerationError,
@@ -145,17 +147,71 @@ def test_default_energy_window_is_disabled_and_explicit_filter_reduces_ensemble(
         max_conformers=48,
         prune_rms_threshold=0.05,
     )
-    filtered_config = config.model_copy(update={"energy_window_kcal": 0.1})
-
     unfiltered = generate_conformers(molecule, config)
-    filtered = generate_conformers(molecule, filtered_config)
 
     assert unfiltered.energy_window_kcal is None
     assert unfiltered.final_count == unfiltered.unique_count
     assert unfiltered.delta_energy_kcal_mol is not None
-    assert max(unfiltered.delta_energy_kcal_mol) > 0.1
-    assert filtered.energy_window_kcal == pytest.approx(0.1)
-    assert filtered.final_count < unfiltered.final_count
+
+
+def test_explicit_energy_window_filters_by_comparable_delta_energies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    molecule = _molecule_with_explicit_hydrogens("CCCCCC")
+    base_config = ConformerGenerationConfig(
+        master_seed=11,
+        max_conformers=8,
+        prune_rms_threshold=None,
+        minimization="none",
+    )
+    probe = generate_conformers(molecule, base_config)
+    energy_map = {
+        conformer_id: float(index) for index, conformer_id in enumerate(probe.conformer_ids)
+    }
+
+    class _FakeForceField:
+        def __init__(self, energy: float) -> None:
+            self._energy = energy
+
+        def Minimize(self) -> int:
+            return 0
+
+        def CalcEnergy(self) -> float:
+            return self._energy
+
+    class _FakeSelection:
+        method = "mmff94s"
+
+        def create_force_field(self, conformer_id: int) -> _FakeForceField:
+            return _FakeForceField(energy_map[conformer_id])
+
+    def _fake_select_force_field(
+        molecule: Chem.Mol,
+        minimization: str,
+    ) -> _FakeSelection:
+        del molecule, minimization
+        return _FakeSelection()
+
+    monkeypatch.setattr(
+        conformers_module,
+        "_select_force_field",
+        _fake_select_force_field,
+    )
+
+    filtered = generate_conformers(
+        molecule,
+        ConformerGenerationConfig(
+            master_seed=11,
+            max_conformers=8,
+            prune_rms_threshold=None,
+            energy_window_kcal=2.5,
+        ),
+    )
+
+    assert filtered.minimization_method == "mmff94s"
+    assert filtered.energy_kcal_mol == pytest.approx((0.0, 1.0, 2.0))
+    assert filtered.delta_energy_kcal_mol == pytest.approx((0.0, 1.0, 2.0))
+    assert filtered.final_count == 3
 
 
 def test_minimization_none_skips_energies_and_keeps_unique_embedded_conformers() -> None:
@@ -199,25 +255,46 @@ def test_multifragment_molecules_are_rejected_by_default() -> None:
     assert exc_info.value.code is ConformerGenerationErrorCode.MULTIFRAGMENT_NOT_ALLOWED
 
 
-def test_result_is_json_safe_and_immutable() -> None:
+def test_result_is_json_safe_and_defensively_clones_ensemble() -> None:
     result = generate_conformers(
         _molecule_from_smiles("CCO"),
         ConformerGenerationConfig(master_seed=123, max_conformers=5),
     )
 
     assert isinstance(result.metadata, MappingProxyType)
+    first_clone = result.molecule
+    second_clone = result.molecule
+
+    assert first_clone is not None
+    assert second_clone is not None
+    assert first_clone is not second_clone
 
     with pytest.raises(TypeError):
         _attempt_mutation(result.metadata, "requested_count", -1)
 
-    round_trip = type(result).model_validate_json(result.model_dump_json())
+    first_position = second_clone.GetConformer(0).GetAtomPosition(0)
+    first_clone.GetConformer(0).SetAtomPosition(0, Point3D(99.0, 99.0, 99.0))
+    third_clone = result.molecule
+    assert third_clone is not None
 
-    assert round_trip == result.model_copy(update={"molecule": None})
+    third_position = third_clone.GetConformer(0).GetAtomPosition(0)
+    assert third_position.x == pytest.approx(first_position.x)
+    assert third_position.y == pytest.approx(first_position.y)
+    assert third_position.z == pytest.approx(first_position.z)
+
+    dumped = result.model_dump()
+    dumped_json = result.model_dump_json()
+
+    assert "molecule" not in dumped
+    assert "99.0" not in dumped_json
+
+    round_trip = type(result).model_validate_json(dumped_json)
+
+    assert round_trip.model_dump() == dumped
+    assert round_trip.molecule is None
 
 
-def test_retention_policy_keeps_embedded_conformer_with_typed_warning_when_no_force_field_works() -> (
-    None
-):
+def test_retention_policy_retains_unminimized_conformer_with_warning() -> None:
     molecule = _molecule_from_smiles("*")
     result = generate_conformers(
         molecule,
