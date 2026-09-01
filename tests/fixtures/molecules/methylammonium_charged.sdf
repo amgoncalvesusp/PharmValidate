@@ -1,0 +1,16 @@
+METHYLAMMONIUM
+     RDKit          3D
+
+  2  1  0  0  0  0  0  0  0  0999 V2000
+    0.7205    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+   -0.7205    0.0000    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+M  CHG  1   2   1
+M  END
+>  <SOURCE_ID>  (1) 
+METHYLAMMONIUM
+
+>  <SERIES>  (1) 
+charged
+
+$$$$
