@@ -443,25 +443,26 @@ def _resolve_result_evidence(
                     "valid_score requires a finite score.",
                 ),
             )
-        if marker is HitStatus.NO_HIT:
+        if marker in {HitStatus.NO_HIT, HitStatus.UNKNOWN}:
+            assert marker is not None
             return (
                 explicit_state,
                 marker,
                 (
                     PharmacophoreIssueCode.CONFLICTING_RESULT_EVIDENCE,
-                    "A finite valid score conflicts with explicit no-hit evidence.",
+                    "valid_score conflicts with an explicitly non-hit or unknown marker.",
                 ),
             )
         return explicit_state, HitStatus.HIT, None
 
     if explicit_state is ResultState.NO_HIT:
-        if score is not None or marker is HitStatus.HIT:
+        if score is not None or marker in {HitStatus.HIT, HitStatus.UNKNOWN}:
             return (
                 explicit_state,
                 HitStatus.NO_HIT,
                 (
                     PharmacophoreIssueCode.CONFLICTING_RESULT_EVIDENCE,
-                    "no_hit conflicts with a score or hit marker.",
+                    "no_hit conflicts with a score or explicitly hit/unknown marker.",
                 ),
             )
         return explicit_state, HitStatus.NO_HIT, None

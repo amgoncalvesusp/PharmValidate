@@ -202,6 +202,66 @@ def test_custom_hit_aliases_require_explicit_confirmation(tmp_path: Path) -> Non
         _mutate_mapping(result.provenance.metadata["hit_aliases"], "MAYBE", "unknown")
 
 
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_explicit_unknown_marker_cannot_be_promoted_by_conclusive_state(
+    tmp_path: Path,
+    suffix: str,
+) -> None:
+    source = tmp_path / f"unknown-marker.{suffix}"
+    rows: list[list[object]] = [
+        ["ID", "Score", "Marker", "State"],
+        ["A", None, "unknown", "no_hit"],
+        ["B", 1, "unknown", "valid_score"],
+        ["C", None, "unknown", "missing_failed"],
+        ["D", None, None, "no_hit"],
+        ["E", 2, None, "valid_score"],
+    ]
+    if suffix == "csv":
+        source.write_text(
+            "ID,Score,Marker,State\n"
+            "A,,unknown,no_hit\n"
+            "B,1,unknown,valid_score\n"
+            "C,,unknown,missing_failed\n"
+            "D,,,no_hit\n"
+            "E,2,,valid_score\n",
+            encoding="utf-8",
+        )
+        adapter: PharmacophoreResultAdapter = GenericCSVPharmacophoreAdapter(
+            mapping=ColumnMapping(
+                molecule_id="ID",
+                score="Score",
+                hit_status="Marker",
+                result_state="State",
+            ),
+            score_direction=ScoreDirection.HIGHER_IS_BETTER,
+        )
+    else:
+        _write_xlsx(source, rows)
+        adapter = GenericXLSXPharmacophoreAdapter(
+            mapping=ColumnMapping(
+                molecule_id="ID",
+                score="Score",
+                hit_status="Marker",
+                result_state="State",
+            ),
+            score_direction=ScoreDirection.HIGHER_IS_BETTER,
+        )
+
+    result = adapter.read(source)
+
+    assert [item.parent_molecule_id for item in result.observations] == ["C", "D", "E"]
+    assert [item.result_state for item in result.observations] == [
+        ResultState.MISSING_FAILED,
+        ResultState.NO_HIT,
+        ResultState.VALID_SCORE,
+    ]
+    assert [issue.code.value for issue in result.issues] == [
+        "CONFLICTING_RESULT_EVIDENCE",
+        "CONFLICTING_RESULT_EVIDENCE",
+    ]
+    assert [issue.source_row_number for issue in result.issues] == [2, 3]
+
+
 def test_direction_can_be_fixed_or_mapped_but_is_never_inferred_or_transformed(
     tmp_path: Path,
 ) -> None:
