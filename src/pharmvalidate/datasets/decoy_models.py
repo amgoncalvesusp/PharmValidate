@@ -303,11 +303,13 @@ class DecoyMethodProvenance(FrozenDomainModel):
     descriptor_definitions: Mapping[str, str]
     fingerprint_definition: str
     asmd_definition: Literal[
-        "absolute difference in means divided by pooled sample SD; "
-        "zero when equal constant means; undefined when unequal constant means"
+        "absolute difference in means divided by sqrt(((n_active-1)*s_active^2+"
+        "(n_decoy-1)*s_decoy^2)/(n_active+n_decoy-2)); undefined when either n<2; "
+        "zero for equal zero-variance means; undefined for unequal zero-variance means"
     ] = (
-        "absolute difference in means divided by pooled sample SD; "
-        "zero when equal constant means; undefined when unequal constant means"
+        "absolute difference in means divided by sqrt(((n_active-1)*s_active^2+"
+        "(n_decoy-1)*s_decoy^2)/(n_active+n_decoy-2)); undefined when either n<2; "
+        "zero for equal zero-variance means; undefined for unequal zero-variance means"
     )
     ks_definition: Literal["maximum absolute difference between empirical CDFs"] = (
         "maximum absolute difference between empirical CDFs"

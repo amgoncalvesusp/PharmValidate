@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from enum import Enum
@@ -31,14 +30,18 @@ class OverlapIssueCode(str, Enum):
     INVALID_STRUCTURE = "INVALID_STRUCTURE"
     NON_SINGLE_STRUCTURE = "NON_SINGLE_STRUCTURE"
     DUPLICATE_STRUCTURE = "DUPLICATE_STRUCTURE"
+    UNSPECIFIED_STEREOCHEMISTRY = "UNSPECIFIED_STEREOCHEMISTRY"
     INCOMPLETE_DETERMINATION = "INCOMPLETE_DETERMINATION"
+
+
+StereoTypeName = Literal["atom_tetrahedral", "bond_double"]
 
 
 class OverlapRecordEvidence(FrozenDomainModel):
     source_row_number: int = Field(ge=1)
     molecule_id: str | None
-    normalized_id: str | None
     canonical_structure: str | None
+    unspecified_stereo_types: tuple[StereoTypeName, ...] = ()
 
     @field_validator("source_row_number", mode="before")
     @classmethod
@@ -47,17 +50,71 @@ class OverlapRecordEvidence(FrozenDomainModel):
             raise ValueError("source_row_number must be a true integer.")
         return value
 
+    @field_validator("molecule_id", "canonical_structure")
+    @classmethod
+    def _canonical_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or value != value.strip():
+            raise ValueError("Evidence text must be nonblank and boundary-trimmed.")
+        return value
+
+    @field_validator("unspecified_stereo_types")
+    @classmethod
+    def _unique_stereo_types(cls, value: tuple[StereoTypeName, ...]) -> tuple[StereoTypeName, ...]:
+        if tuple(sorted(set(value))) != value:
+            raise ValueError("Unspecified stereo types must be sorted and unique.")
+        return value
+
 
 class IdOverlapEvidence(FrozenDomainModel):
-    normalized_id: str
+    molecule_id: str
     development_records: tuple[OverlapRecordEvidence, ...]
     validation_records: tuple[OverlapRecordEvidence, ...]
+
+    @field_validator("molecule_id")
+    @classmethod
+    def _canonical_id(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("Exact overlap IDs must be nonblank and boundary-trimmed.")
+        return value
+
+    @model_validator(mode="after")
+    def _records_match_identifier(self) -> IdOverlapEvidence:
+        if not self.molecule_id:
+            raise ValueError("ID overlap evidence requires a nonblank molecule_id.")
+        records = (*self.development_records, *self.validation_records)
+        if not self.development_records or not self.validation_records:
+            raise ValueError("ID overlap evidence requires records from both sets.")
+        if any(record.molecule_id != self.molecule_id for record in records):
+            raise ValueError("ID overlap evidence records must match molecule_id exactly.")
+        return self
 
 
 class StructureOverlapEvidence(FrozenDomainModel):
     canonical_structure: str
     development_records: tuple[OverlapRecordEvidence, ...]
     validation_records: tuple[OverlapRecordEvidence, ...]
+
+    @field_validator("canonical_structure")
+    @classmethod
+    def _nonblank_structure(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Canonical overlap structures must not be blank.")
+        return value
+
+    @model_validator(mode="after")
+    def _records_match_structure(self) -> StructureOverlapEvidence:
+        if not self.canonical_structure:
+            raise ValueError("Structure overlap evidence requires a nonblank structure.")
+        records = (*self.development_records, *self.validation_records)
+        if not self.development_records or not self.validation_records:
+            raise ValueError("Structure overlap evidence requires records from both sets.")
+        if any(record.canonical_structure != self.canonical_structure for record in records):
+            raise ValueError(
+                "Structure overlap evidence records must match the canonical structure."
+            )
+        return self
 
 
 class OverlapIssue(FrozenDomainModel):
@@ -67,6 +124,7 @@ class OverlapIssue(FrozenDomainModel):
     dataset: Literal["development", "validation", "both"]
     source_row_numbers: tuple[int, ...] = ()
     molecule_ids: tuple[str, ...] = ()
+    stereo_types: tuple[StereoTypeName, ...] = ()
 
     @field_validator("message")
     @classmethod
@@ -84,6 +142,41 @@ class OverlapIssue(FrozenDomainModel):
             raise ValueError("Overlap issue row numbers must be sorted and unique.")
         return value
 
+    @field_validator("stereo_types")
+    @classmethod
+    def _valid_stereo_types(cls, value: tuple[StereoTypeName, ...]) -> tuple[StereoTypeName, ...]:
+        if tuple(sorted(set(value))) != value:
+            raise ValueError("Issue stereo types must be sorted and unique.")
+        return value
+
+    @model_validator(mode="after")
+    def _stereo_issue_consistency(self) -> OverlapIssue:
+        is_stereo_issue = self.code is OverlapIssueCode.UNSPECIFIED_STEREOCHEMISTRY
+        if is_stereo_issue != bool(self.stereo_types):
+            raise ValueError("Only unspecified-stereochemistry issues carry stereo types.")
+        warning_codes = {
+            OverlapIssueCode.OVERLAPPING_DEVELOPMENT_SET,
+            OverlapIssueCode.DUPLICATE_ID,
+            OverlapIssueCode.DUPLICATE_STRUCTURE,
+        }
+        expected_severity = (
+            OverlapIssueSeverity.WARNING
+            if self.code in warning_codes
+            else OverlapIssueSeverity.ERROR
+        )
+        if self.severity is not expected_severity:
+            raise ValueError("Overlap issue severity must match its issue code.")
+        if (
+            self.code
+            in {
+                OverlapIssueCode.OVERLAPPING_DEVELOPMENT_SET,
+                OverlapIssueCode.INCOMPLETE_DETERMINATION,
+            }
+            and self.dataset != "both"
+        ):
+            raise ValueError("Aggregate overlap issues must identify both datasets.")
+        return self
+
 
 class OverlapProvenance(FrozenDomainModel):
     algorithm: Literal["PharmValidate development-validation overlap audit"] = (
@@ -91,14 +184,21 @@ class OverlapProvenance(FrozenDomainModel):
     )
     algorithm_version: Literal["1"] = "1"
     rdkit_version: str
-    identifier_normalization: Literal["Unicode NFKC, strip, casefold"] = (
-        "Unicode NFKC, strip, casefold"
-    )
+    identifier_comparison: Literal[
+        "case-sensitive equality of DatasetRow molecule_id values after boundary trimming"
+    ] = "case-sensitive equality of DatasetRow molecule_id values after boundary trimming"
     canonicalization: Literal["RDKit canonical isomeric SMILES; stereochemistry is preserved"] = (
         "RDKit canonical isomeric SMILES; stereochemistry is preserved"
     )
     fragment_policy: Literal["exactly one molecular fragment required"] = (
         "exactly one molecular fragment required"
+    )
+    stereochemistry_completeness: Literal[
+        "Chem.FindPotentialStereo; unspecified atom tetrahedral or double-bond stereo "
+        "makes determination incomplete"
+    ] = (
+        "Chem.FindPotentialStereo; unspecified atom tetrahedral or double-bond stereo "
+        "makes determination incomplete"
     )
 
     @field_validator("rdkit_version")
@@ -112,10 +212,12 @@ class OverlapProvenance(FrozenDomainModel):
 class OverlapResult(FrozenDomainModel):
     status: OverlapStatus
     independent: bool
-    normalized_id_intersections: tuple[str, ...]
+    exact_id_intersections: tuple[str, ...]
     structure_intersections: tuple[str, ...]
     id_evidence: tuple[IdOverlapEvidence, ...]
     structure_evidence: tuple[StructureOverlapEvidence, ...]
+    development_records: tuple[OverlapRecordEvidence, ...]
+    validation_records: tuple[OverlapRecordEvidence, ...]
     issues: tuple[OverlapIssue, ...]
     development_input_count: int = Field(ge=0)
     validation_input_count: int = Field(ge=0)
@@ -137,10 +239,30 @@ class OverlapResult(FrozenDomainModel):
 
     @model_validator(mode="after")
     def _consistent_status(self) -> OverlapResult:
-        has_overlap = bool(self.normalized_id_intersections or self.structure_intersections)
-        has_incomplete = any(
+        if tuple(sorted(set(self.exact_id_intersections))) != self.exact_id_intersections:
+            raise ValueError("Exact ID intersections must be sorted and unique.")
+        if tuple(sorted(set(self.structure_intersections))) != self.structure_intersections:
+            raise ValueError("Structure intersections must be sorted and unique.")
+        has_overlap = bool(self.exact_id_intersections or self.structure_intersections)
+        incomplete_issue_count = sum(
             issue.code is OverlapIssueCode.INCOMPLETE_DETERMINATION for issue in self.issues
         )
+        has_incomplete = incomplete_issue_count > 0
+        all_records = (*self.development_records, *self.validation_records)
+        unresolved_from_evidence = any(
+            record.molecule_id is None
+            or record.canonical_structure is None
+            or bool(record.unspecified_stereo_types)
+            for record in all_records
+        )
+        if incomplete_issue_count != int(unresolved_from_evidence):
+            raise ValueError("Exactly one incomplete issue must match unresolved record evidence.")
+        has_unspecified_stereo = any(record.unspecified_stereo_types for record in all_records)
+        has_stereo_issue = any(
+            issue.code is OverlapIssueCode.UNSPECIFIED_STEREOCHEMISTRY for issue in self.issues
+        )
+        if has_stereo_issue != has_unspecified_stereo:
+            raise ValueError("Stereo issues must match unspecified-stereo record evidence.")
         expected = (
             OverlapStatus.OVERLAPPING
             if has_overlap
@@ -152,14 +274,34 @@ class OverlapResult(FrozenDomainModel):
             raise ValueError("status must reflect overlap and completeness evidence.")
         if self.independent != (self.status is OverlapStatus.INDEPENDENT):
             raise ValueError("independent is true only for a complete disjoint determination.")
-        if self.normalized_id_intersections != tuple(
-            evidence.normalized_id for evidence in self.id_evidence
+        if self.development_input_count != len(self.development_records):
+            raise ValueError("development_input_count must match development_records.")
+        if self.validation_input_count != len(self.validation_records):
+            raise ValueError("validation_input_count must match validation_records.")
+        if self.exact_id_intersections != tuple(
+            evidence.molecule_id for evidence in self.id_evidence
         ):
             raise ValueError("ID intersections and evidence must agree.")
         if self.structure_intersections != tuple(
             evidence.canonical_structure for evidence in self.structure_evidence
         ):
             raise ValueError("Structure intersections and evidence must agree.")
+        for evidence in self.id_evidence:
+            if any(
+                record not in self.development_records for record in evidence.development_records
+            ):
+                raise ValueError("ID development evidence must reference development_records.")
+            if any(record not in self.validation_records for record in evidence.validation_records):
+                raise ValueError("ID validation evidence must reference validation_records.")
+        for evidence in self.structure_evidence:
+            if any(
+                record not in self.development_records for record in evidence.development_records
+            ):
+                raise ValueError(
+                    "Structure development evidence must reference development_records."
+                )
+            if any(record not in self.validation_records for record in evidence.validation_records):
+                raise ValueError("Structure validation evidence must reference validation_records.")
         overlap_warnings = sum(
             issue.code is OverlapIssueCode.OVERLAPPING_DEVELOPMENT_SET for issue in self.issues
         )
@@ -172,7 +314,7 @@ def detect_development_overlap(
     development: DatasetAuditResult | DatasetMappingResult | Iterable[DatasetRow],
     validation: DatasetAuditResult | DatasetMappingResult | Iterable[DatasetRow],
 ) -> OverlapResult:
-    """Compare normalized identifiers and canonical isomeric structures separately."""
+    """Compare exact identifiers and canonical isomeric structures separately."""
 
     development_rows = _rows(development)
     validation_rows = _rows(validation)
@@ -188,11 +330,11 @@ def detect_development_overlap(
     id_intersections = tuple(sorted(set(development_ids) & set(validation_ids)))
     id_evidence = tuple(
         IdOverlapEvidence(
-            normalized_id=normalized_id,
-            development_records=development_ids[normalized_id],
-            validation_records=validation_ids[normalized_id],
+            molecule_id=molecule_id,
+            development_records=development_ids[molecule_id],
+            validation_records=validation_ids[molecule_id],
         )
-        for normalized_id in id_intersections
+        for molecule_id in id_intersections
     )
 
     development_structures = _group_by_structure(development_evidence)
@@ -217,7 +359,7 @@ def detect_development_overlap(
                 code=OverlapIssueCode.OVERLAPPING_DEVELOPMENT_SET,
                 severity=OverlapIssueSeverity.WARNING,
                 message=(
-                    "Development and validation sets overlap by normalized identifier, "
+                    "Development and validation sets overlap by exact identifier, "
                     "canonical isomeric structure, or both; they are not independent."
                 ),
                 dataset="both",
@@ -243,8 +385,8 @@ def detect_development_overlap(
                 code=OverlapIssueCode.INCOMPLETE_DETERMINATION,
                 severity=OverlapIssueSeverity.ERROR,
                 message=(
-                    "At least one unresolved ID or structure prevents a complete independence "
-                    "determination."
+                    "At least one unresolved ID, structure, or potential stereochemical "
+                    "assignment prevents a complete independence determination."
                 ),
                 dataset="both",
             )
@@ -259,10 +401,12 @@ def detect_development_overlap(
     return OverlapResult(
         status=status,
         independent=status is OverlapStatus.INDEPENDENT,
-        normalized_id_intersections=id_intersections,
+        exact_id_intersections=id_intersections,
         structure_intersections=structure_intersections,
         id_evidence=id_evidence,
         structure_evidence=structure_evidence,
+        development_records=development_evidence,
+        validation_records=validation_evidence,
         issues=tuple(sorted(issues, key=_issue_key)),
         development_input_count=len(development_rows),
         validation_input_count=len(validation_rows),
@@ -291,13 +435,11 @@ def _prepare(
 ) -> tuple[tuple[OverlapRecordEvidence, ...], list[OverlapIssue], bool]:
     issues: list[OverlapIssue] = []
     evidence: list[OverlapRecordEvidence] = []
-    id_counts = Counter(
-        _normalize_id(row.molecule_id) for row in rows if _normalize_id(row.molecule_id) is not None
-    )
+    id_counts = Counter(row.molecule_id for row in rows if row.molecule_id is not None)
     incomplete = False
     for row in rows:
-        normalized_id = _normalize_id(row.molecule_id)
-        if normalized_id is None:
+        unspecified_stereo_types: tuple[StereoTypeName, ...] = ()
+        if row.molecule_id is None:
             incomplete = True
             issues.append(
                 _issue(row, dataset, OverlapIssueCode.MISSING_ID, "A nonblank ID is required.")
@@ -339,26 +481,44 @@ def _prepare(
                     )
                 )
             else:
+                working = Chem.Mol(molecule)
+                unspecified_stereo_types = _unspecified_stereo_types(working)
+                if unspecified_stereo_types:
+                    incomplete = True
+                    issues.append(
+                        _issue(
+                            row,
+                            dataset,
+                            OverlapIssueCode.UNSPECIFIED_STEREOCHEMISTRY,
+                            (
+                                "The structure has potential atom or double-bond "
+                                "stereochemistry that is not specified."
+                            ),
+                            stereo_types=unspecified_stereo_types,
+                        )
+                    )
                 canonical = Chem.MolToSmiles(
-                    Chem.Mol(molecule), canonical=True, isomericSmiles=True
+                    working,
+                    canonical=True,
+                    isomericSmiles=True,
                 )
         evidence.append(
             OverlapRecordEvidence(
                 source_row_number=row.source_row_number,
                 molecule_id=row.molecule_id,
-                normalized_id=normalized_id,
                 canonical_structure=canonical,
+                unspecified_stereo_types=unspecified_stereo_types,
             )
         )
 
-    for normalized_id, count in sorted(id_counts.items()):
+    for molecule_id, count in sorted(id_counts.items()):
         if count > 1:
-            members = tuple(item for item in evidence if item.normalized_id == normalized_id)
+            members = tuple(item for item in evidence if item.molecule_id == molecule_id)
             issues.append(
                 OverlapIssue(
                     code=OverlapIssueCode.DUPLICATE_ID,
                     severity=OverlapIssueSeverity.WARNING,
-                    message="A normalized identifier occurs more than once within a set.",
+                    message="An exact identifier occurs more than once within a set.",
                     dataset=dataset,
                     source_row_numbers=tuple(sorted({item.source_row_number for item in members})),
                     molecule_ids=tuple(
@@ -400,20 +560,13 @@ def _prepare(
     )
 
 
-def _normalize_id(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = unicodedata.normalize("NFKC", value).strip().casefold()
-    return normalized or None
-
-
 def _group_by_id(
     evidence: tuple[OverlapRecordEvidence, ...],
 ) -> dict[str, tuple[OverlapRecordEvidence, ...]]:
     grouped: dict[str, list[OverlapRecordEvidence]] = defaultdict(list)
     for record in evidence:
-        if record.normalized_id is not None:
-            grouped[record.normalized_id].append(record)
+        if record.molecule_id is not None:
+            grouped[record.molecule_id].append(record)
     return {
         key: tuple(sorted(value, key=lambda item: (item.source_row_number, item.molecule_id or "")))
         for key, value in grouped.items()
@@ -433,11 +586,29 @@ def _group_by_structure(
     }
 
 
+def _unspecified_stereo_types(molecule: Chem.Mol) -> tuple[StereoTypeName, ...]:
+    detected: set[StereoTypeName] = set()
+    for stereo in Chem.FindPotentialStereo(
+        Chem.Mol(molecule),
+        cleanIt=True,
+        flagPossible=True,
+    ):
+        if stereo.specified != Chem.StereoSpecified.Unspecified:
+            continue
+        if stereo.type == Chem.StereoType.Atom_Tetrahedral:
+            detected.add("atom_tetrahedral")
+        elif stereo.type == Chem.StereoType.Bond_Double:
+            detected.add("bond_double")
+    return tuple(sorted(detected))
+
+
 def _issue(
     row: DatasetRow,
     dataset: Literal["development", "validation"],
     code: OverlapIssueCode,
     message: str,
+    *,
+    stereo_types: tuple[StereoTypeName, ...] = (),
 ) -> OverlapIssue:
     return OverlapIssue(
         code=code,
@@ -446,6 +617,7 @@ def _issue(
         dataset=dataset,
         source_row_numbers=(row.source_row_number,),
         molecule_ids=(row.molecule_id,) if row.molecule_id is not None else (),
+        stereo_types=stereo_types,
     )
 
 

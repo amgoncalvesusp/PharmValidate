@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 from rdkit import rdBase
 
+from pharmvalidate.datasets.decoy_statistics import compare_distributions
 from pharmvalidate.datasets.decoys import (
     DecoyAuditConfig,
     DecoyAuditIssueCode,
@@ -81,6 +82,11 @@ def test_biased_decoys_report_descriptive_statistics_and_finite_distribution_eff
     assert 0.0 <= comparison.ks_statistic <= 1.0
     assert comparison.interpretation
     assert result.provenance.rdkit_version == rdBase.rdkitVersion
+    assert result.provenance.asmd_definition == (
+        "absolute difference in means divided by sqrt(((n_active-1)*s_active^2+"
+        "(n_decoy-1)*s_decoy^2)/(n_active+n_decoy-2)); undefined when either n<2; "
+        "zero for equal zero-variance means; undefined for unequal zero-variance means"
+    )
     assert "Strict" in result.provenance.descriptor_definitions["rotatable_bonds"]
 
 
@@ -103,7 +109,7 @@ def test_constant_and_small_samples_have_documented_zero_variance_policy() -> No
     ).properties["formal_charge"]
     assert same.active.sample_sd is None
     assert same.decoy.sample_sd is None
-    assert same.absolute_standardized_mean_difference == 0.0
+    assert same.absolute_standardized_mean_difference is None
     assert "single-observation" in same.interpretation
 
     separated = audit_decoys(
@@ -114,6 +120,52 @@ def test_constant_and_small_samples_have_documented_zero_variance_policy() -> No
     assert separated.absolute_standardized_mean_difference is None
     assert separated.ks_statistic == 1.0
     assert "undefined" in separated.interpretation
+
+
+def test_asmd_uses_weighted_pooled_sample_variance_and_requires_two_per_group() -> None:
+    unequal_n = compare_distributions(
+        "oracle",
+        (0.0, 2.0),
+        (2.0, 4.0, 6.0, 8.0),
+    )
+    assert unequal_n.absolute_standardized_mean_difference == pytest.approx(
+        4.0 / math.sqrt(5.5), abs=1e-12
+    )
+    assert (
+        compare_distributions("singleton", (0.0,), (2.0, 4.0)).absolute_standardized_mean_difference
+        is None
+    )
+    assert (
+        compare_distributions(
+            "constant", (1.0, 1.0), (1.0, 1.0)
+        ).absolute_standardized_mean_difference
+        == 0.0
+    )
+    assert (
+        compare_distributions(
+            "constant", (1.0, 1.0), (2.0, 2.0)
+        ).absolute_standardized_mean_difference
+        is None
+    )
+
+
+def test_audit_threshold_uses_corrected_weighted_asmd() -> None:
+    result = audit_decoys(
+        (_active("a1", "C", 2), _active("a2", "CC", 3)),
+        (
+            _decoy("d1", "CCC", 10),
+            _decoy("d2", "CCCC", 11),
+            _decoy("d3", "CCCCC", 12),
+            _decoy("d4", "CCCCCC", 13),
+        ),
+        DecoyAuditConfig(asmd_warning_threshold=2.7, ks_warning_threshold=1.0),
+    )
+    assert result.properties[
+        "molecular_weight"
+    ].absolute_standardized_mean_difference == pytest.approx(2.558408596267324, abs=1e-12)
+    assert not any(
+        issue.code is DecoyAuditIssueCode.DECOY_PROPERTY_IMBALANCE for issue in result.issues
+    )
 
 
 def test_audit_reports_exact_active_leakage_separately_from_high_similarity() -> None:

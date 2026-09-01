@@ -14,10 +14,14 @@ def compare_distributions(
     active_summary = _summary(active)
     decoy_summary = _summary(decoy)
     asmd: float | None = None
-    if active and decoy:
-        active_variance = statistics.variance(active) if len(active) > 1 else 0.0
-        decoy_variance = statistics.variance(decoy) if len(decoy) > 1 else 0.0
-        pooled_sd = math.sqrt((active_variance + decoy_variance) / 2.0)
+    if len(active) >= 2 and len(decoy) >= 2:
+        active_variance = statistics.variance(active)
+        decoy_variance = statistics.variance(decoy)
+        degrees_of_freedom = len(active) + len(decoy) - 2
+        pooled_variance = (
+            (len(active) - 1) * active_variance + (len(decoy) - 1) * decoy_variance
+        ) / degrees_of_freedom
+        pooled_sd = math.sqrt(pooled_variance)
         mean_difference = abs(statistics.fmean(active) - statistics.fmean(decoy))
         asmd = (
             mean_difference / pooled_sd
@@ -30,14 +34,9 @@ def compare_distributions(
             "One distribution is empty; ASMD is undefined and completeness must be resolved."
         )
     elif len(active) < 2 or len(decoy) < 2:
-        constant_policy = (
-            "Equal constant means give ASMD 0."
-            if asmd == 0
-            else "Unequal constant means make ASMD undefined; inspect KS."
-        )
         interpretation = (
-            "At least one distribution is single-observation; sample SD is undefined. "
-            + constant_policy
+            "At least one distribution is single-observation; pooled sample SD and ASMD "
+            "are undefined regardless of the observed means; inspect KS."
         )
     elif asmd is None:
         interpretation = (
