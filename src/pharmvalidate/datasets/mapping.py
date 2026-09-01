@@ -27,10 +27,15 @@ def apply_column_mapping(
     available = {column.name for column in dataset.columns}
     required = {"Molecule_ID": mapping.molecule_id}
     optional = {
+        "Microspecies_ID": mapping.microspecies_id,
+        "Stereoisomer_ID": mapping.stereoisomer_id,
+        "Conformer_ID": mapping.conformer_id,
         "Class": mapping.experimental_class,
         "Score": mapping.score,
         "Structure": mapping.structure,
+        "Hit_Status": mapping.hit_status,
         "Result_State": mapping.result_state,
+        "Score_Direction": mapping.score_direction,
     }
     missing = [
         f"{role}={column!r}"

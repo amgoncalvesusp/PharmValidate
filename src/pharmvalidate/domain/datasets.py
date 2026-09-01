@@ -203,19 +203,29 @@ class DatasetRecord(FrozenDomainModel):
 
 class ColumnMapping(FrozenDomainModel):
     molecule_id: str
+    microspecies_id: str | None = None
+    stereoisomer_id: str | None = None
+    conformer_id: str | None = None
     experimental_class: str | None = None
     score: str | None = None
     structure: str | None = None
+    hit_status: str | None = None
     result_state: str | None = None
+    score_direction: str | None = None
     class_aliases: Mapping[str, DatasetClass] = Field(default_factory=dict)
     class_mapping_confirmed: bool = False
 
     @field_validator(
         "molecule_id",
+        "microspecies_id",
+        "stereoisomer_id",
+        "conformer_id",
         "experimental_class",
         "score",
         "structure",
+        "hit_status",
         "result_state",
+        "score_direction",
     )
     @classmethod
     def _normalize_column_name(cls, value: str | None) -> str | None:
@@ -259,10 +269,15 @@ class ColumnMapping(FrozenDomainModel):
     def _reject_reused_columns(self) -> ColumnMapping:
         roles = [
             self.molecule_id,
+            *([self.microspecies_id] if self.microspecies_id is not None else []),
+            *([self.stereoisomer_id] if self.stereoisomer_id is not None else []),
+            *([self.conformer_id] if self.conformer_id is not None else []),
             *([self.experimental_class] if self.experimental_class is not None else []),
             *([self.score] if self.score is not None else []),
             *([self.structure] if self.structure is not None else []),
+            *([self.hit_status] if self.hit_status is not None else []),
             *([self.result_state] if self.result_state is not None else []),
+            *([self.score_direction] if self.score_direction is not None else []),
         ]
         normalized = [column.casefold() for column in roles]
         if len(set(normalized)) != len(normalized):

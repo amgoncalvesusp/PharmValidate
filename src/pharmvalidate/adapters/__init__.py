@@ -1,3 +1,6 @@
+from .base import HitEvidencePolicy, PharmacophoreAdapterConfig, PharmacophoreResultAdapter
+from .generic_csv import GenericCSVPharmacophoreAdapter
+from .generic_xlsx import GenericXLSXPharmacophoreAdapter
 from .smiles2docking import (
     Smiles2DockingImportError,
     Smiles2DockingImportMapping,
@@ -7,6 +10,11 @@ from .smiles2docking import (
 )
 
 __all__ = [
+    "GenericCSVPharmacophoreAdapter",
+    "GenericXLSXPharmacophoreAdapter",
+    "HitEvidencePolicy",
+    "PharmacophoreAdapterConfig",
+    "PharmacophoreResultAdapter",
     "Smiles2DockingImportError",
     "Smiles2DockingImportMapping",
     "Smiles2DockingImportResult",

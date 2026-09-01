@@ -19,6 +19,17 @@ from .molecules import (
     MoleculeRecord,
     StereoisomerRecord,
 )
+from .pharmacophore import (
+    HitStatus,
+    PharmacophoreImportIssue,
+    PharmacophoreImportProvenance,
+    PharmacophoreImportResult,
+    PharmacophoreIssueCode,
+    PharmacophoreObservation,
+    PharmacophoreSourceProvenance,
+    ResultState,
+    ScoreDirection,
+)
 from .provenance import ProvenanceRecord
 from .warnings import ScientificWarning, WarningCode
 
@@ -36,11 +47,20 @@ __all__ = [
     "DatasetRow",
     "DatasetSourceFormat",
     "EntityId",
+    "HitStatus",
     "LineageIndex",
     "MicrospeciesRecord",
     "MoleculeRecord",
+    "PharmacophoreImportIssue",
+    "PharmacophoreImportProvenance",
+    "PharmacophoreImportResult",
+    "PharmacophoreIssueCode",
+    "PharmacophoreObservation",
+    "PharmacophoreSourceProvenance",
     "ProvenanceRecord",
     "ScientificWarning",
+    "ResultState",
+    "ScoreDirection",
     "StereoisomerRecord",
     "WarningCode",
 ]
