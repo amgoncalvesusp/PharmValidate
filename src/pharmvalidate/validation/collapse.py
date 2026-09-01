@@ -531,30 +531,57 @@ def _collapsed_state(
 
 
 def _provenance_sort_key(observation: PharmacophoreObservation) -> tuple[object, ...]:
-    source = observation.source_provenance
     return (
-        source.source_path,
-        source.source_sha256,
-        source.sheet_name or "",
-        source.source_row_number,
-        observation.microspecies_id or "",
-        observation.stereoisomer_id or "",
-        observation.conformer_id or "",
+        *_scientific_source_identity(observation),
+        _canonical_json(_fingerprint_observation(observation)),
     )
 
 
 def _reject_duplicate_provenance(observations: Sequence[PharmacophoreObservation]) -> None:
-    identities = [
-        (
-            item.source_provenance.source_path,
-            item.source_provenance.source_sha256,
-            item.source_provenance.sheet_name,
-            item.source_row_number,
-        )
-        for item in observations
-    ]
-    if len(identities) != len(set(identities)):
-        raise ValueError("Input contains duplicate source provenance records.")
+    seen: dict[tuple[str, str, str, int, int], PharmacophoreObservation] = {}
+    for observation in observations:
+        identity = _scientific_source_identity(observation)
+        previous = seen.get(identity)
+        if previous is not None:
+            raise ValueError(_duplicate_provenance_message(previous, observation))
+        seen[identity] = observation
+
+
+def _scientific_source_identity(
+    observation: PharmacophoreObservation,
+) -> tuple[str, str, str, int, int]:
+    """Identify a physical result row without its relocatable display path."""
+
+    source = observation.source_provenance
+    return (
+        source.source_sha256,
+        source.source_format.value,
+        source.sheet_name or "",
+        source.header_row,
+        source.source_row_number,
+    )
+
+
+def _duplicate_provenance_message(
+    first: PharmacophoreObservation,
+    second: PharmacophoreObservation,
+) -> str:
+    source = first.source_provenance
+    diagnostics = (
+        f"paths={first.source_provenance.source_path!r},{second.source_provenance.source_path!r}; "
+        f"adapters={first.source_provenance.adapter_name!r},"
+        f"{second.source_provenance.adapter_name!r}; "
+        f"schemas={first.source_provenance.adapter_schema_version!r},"
+        f"{second.source_provenance.adapter_schema_version!r}; "
+        f"score_columns={first.source_provenance.column_mapping.score!r},"
+        f"{second.source_provenance.column_mapping.score!r}"
+    )
+    return (
+        "Input contains duplicate source provenance records for "
+        f"SHA-256 {source.source_sha256}, {source.source_format.value} "
+        f"sheet {source.sheet_name!r}, header {source.header_row}, "
+        f"row {source.source_row_number} ({diagnostics})."
+    )
 
 
 __all__ = [

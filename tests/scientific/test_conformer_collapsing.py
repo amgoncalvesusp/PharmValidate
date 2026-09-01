@@ -656,3 +656,91 @@ def test_public_fingerprint_and_verification_reject_impossible_scientific_groups
             calculate_input_evidence_sha256(impossible, policy)
         with pytest.raises(ValueError, match=message):
             verify_input_evidence(valid_result, impossible, policy)
+
+
+def test_relocated_copy_of_same_physical_source_row_is_always_a_duplicate() -> None:
+    policy = AggregationPolicy()
+    original = _observation("P", 2, score=3.0)
+    relocated_copy = _observation_from_payload(
+        original,
+        ("source_provenance", "source_path"),
+        "D:/relocated/copy/results.csv",
+    )
+    valid_result = collapse_to_parent([original], policy)[0]
+
+    with pytest.raises(ValueError, match="duplicate source provenance"):
+        collapse_to_parent([original, relocated_copy], policy)
+    with pytest.raises(ValueError, match="duplicate source provenance"):
+        calculate_input_evidence_sha256([original, relocated_copy], policy)
+    with pytest.raises(ValueError, match="duplicate source provenance"):
+        verify_input_evidence(valid_result, [original, relocated_copy], policy)
+
+
+def test_tied_winner_uses_relocatable_scientific_identity_not_path() -> None:
+    policy = AggregationPolicy()
+    source_a = _observation(
+        "P",
+        2,
+        score=5.0,
+        source="results.csv",
+        conformer="conf-a",
+    )
+    source_b = _observation(
+        "P",
+        2,
+        score=5.0,
+        source="second.csv",
+        conformer="conf-b",
+    )
+    baseline_a = _observation_from_payload(
+        source_a, ("source_provenance", "source_path"), "Z:/source-a.csv"
+    )
+    baseline_b = _observation_from_payload(
+        source_b, ("source_provenance", "source_path"), "A:/source-b.csv"
+    )
+    relocated_a = _observation_from_payload(
+        baseline_a, ("source_provenance", "source_path"), "A:/source-a.csv"
+    )
+    relocated_b = _observation_from_payload(
+        baseline_b, ("source_provenance", "source_path"), "Z:/source-b.csv"
+    )
+
+    baseline = collapse_to_parent([baseline_a, baseline_b], policy)[0]
+    relocated = collapse_to_parent([relocated_a, relocated_b], policy)[0]
+
+    assert baseline.score == relocated.score == 5.0
+    assert baseline.best_conformer_id == relocated.best_conformer_id
+    assert (
+        baseline.selected_source_provenance.source_sha256
+        == relocated.selected_source_provenance.source_sha256
+    )
+    assert (
+        baseline.selected_source_provenance.source_row_number
+        == relocated.selected_source_provenance.source_row_number
+    )
+    assert baseline.input_evidence_sha256 == relocated.input_evidence_sha256
+    assert (
+        baseline.selected_source_provenance.source_path
+        != relocated.selected_source_provenance.source_path
+    )
+
+
+def test_distinct_rows_or_source_hashes_are_not_false_duplicate_matches() -> None:
+    policy = AggregationPolicy()
+    original = _observation("P", 2, score=3.0)
+    different_row = _observation_from_payload(
+        original,
+        ("source_provenance", "source_row_number"),
+        3,
+    )
+    different_sha = _observation_from_payload(
+        original,
+        ("source_provenance", "source_sha256"),
+        "b" * 64,
+    )
+
+    by_row = collapse_to_parent([original, different_row], policy)[0]
+    by_sha = collapse_to_parent([original, different_sha], policy)[0]
+    assert by_row.observation_count == by_sha.observation_count == 2
+    assert calculate_input_evidence_sha256([original, different_row], policy)
+    assert calculate_input_evidence_sha256([original, different_sha], policy)
