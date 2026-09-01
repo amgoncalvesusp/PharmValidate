@@ -1,3 +1,12 @@
+from .conformers import (
+    ConformerGenerationConfig,
+    ConformerGenerationError,
+    ConformerGenerationErrorCode,
+    ConformerGenerationResult,
+    ConformerGenerationWarning,
+    ConformerWarningCode,
+    generate_conformers,
+)
 from .conversion import (
     ConversionBatchResult,
     ConversionConfidence,
@@ -32,6 +41,12 @@ from .stereochemistry import count_defined_stereocenters, has_defined_stereochem
 
 __all__ = [
     "ChemistryInputError",
+    "ConformerGenerationConfig",
+    "ConformerGenerationError",
+    "ConformerGenerationErrorCode",
+    "ConformerGenerationResult",
+    "ConformerGenerationWarning",
+    "ConformerWarningCode",
     "ConversionBatchResult",
     "ConversionConfidence",
     "ConversionOutcome",
@@ -55,6 +70,7 @@ __all__ = [
     "convert_file_to_smiles",
     "convert_to_smiles",
     "count_defined_stereocenters",
+    "generate_conformers",
     "has_defined_stereochemistry",
     "parse_molecules",
 ]
