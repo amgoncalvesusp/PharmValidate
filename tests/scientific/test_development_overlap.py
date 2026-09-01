@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -198,3 +199,111 @@ def test_overlap_result_round_trip_provenance_and_payload_validation() -> None:
     unspecified["independent"] = True
     with pytest.raises(ValidationError):
         OverlapResult.model_validate(unspecified)
+
+
+def test_persisted_record_resolution_and_exact_issue_signatures_reject_hostile_mutations() -> None:
+    result = detect_development_overlap(
+        (
+            _row(None, "CCO", 2),
+            _row("invalid", "not smiles", 3),
+            _row("missing", None, 4),
+            _row("multi", "CC.O", 5),
+            _row("stereo", "CC(F)Cl", 6),
+        ),
+        (_row("validation", "CCN", 10),),
+    )
+    assert tuple(record.structure_resolution.value for record in result.development_records) == (
+        "valid",
+        "invalid_structure",
+        "invalid_structure",
+        "non_single_structure",
+        "valid",
+    )
+    payload = result.model_dump(mode="json")
+
+    def mutated_issue(code: str, row: int) -> tuple[dict[str, Any], int]:
+        mutation = deepcopy(payload)
+        index = next(
+            position
+            for position, issue in enumerate(mutation["issues"])
+            if issue["code"] == code and issue["source_row_numbers"] == [row]
+        )
+        return mutation, index
+
+    missing_one, index = mutated_issue("INVALID_STRUCTURE", 3)
+    missing_one["issues"].pop(index)
+    wrong_row, index = mutated_issue("INVALID_STRUCTURE", 3)
+    wrong_row["issues"][index]["source_row_numbers"] = [999]
+    wrong_code, index = mutated_issue("INVALID_STRUCTURE", 3)
+    wrong_code["issues"][index]["code"] = "NON_SINGLE_STRUCTURE"
+    wrong_id, index = mutated_issue("INVALID_STRUCTURE", 3)
+    wrong_id["issues"][index]["molecule_ids"] = ["misattributed"]
+    wrong_stereo, index = mutated_issue("UNSPECIFIED_STEREOCHEMISTRY", 6)
+    wrong_stereo["issues"][index]["stereo_types"] = ["bond_double"]
+    wrong_aggregate = deepcopy(payload)
+    aggregate = next(
+        issue for issue in wrong_aggregate["issues"] if issue["code"] == "INCOMPLETE_DETERMINATION"
+    )
+    aggregate["source_row_numbers"] = [2]
+    extra = deepcopy(payload)
+    extra["issues"].append(deepcopy(extra["issues"][0]))
+    invalid_resolution = deepcopy(payload)
+    invalid_resolution["development_records"][1]["structure_resolution"] = "valid"
+    for mutation in (
+        missing_one,
+        wrong_row,
+        wrong_code,
+        wrong_id,
+        wrong_stereo,
+        wrong_aggregate,
+        extra,
+        invalid_resolution,
+    ):
+        with pytest.raises(ValidationError):
+            OverlapResult.model_validate(mutation)
+
+
+def test_duplicate_and_aggregate_warning_evidence_is_bound_to_persisted_records() -> None:
+    result = detect_development_overlap(
+        (
+            _row("dup", "CCO", 2),
+            _row("dup", "CCO", 3),
+        ),
+        (_row("dup", "OCC", 10),),
+    )
+    payload = result.model_dump(mode="json")
+
+    duplicate_id = deepcopy(payload)
+    issue = next(item for item in duplicate_id["issues"] if item["code"] == "DUPLICATE_ID")
+    issue["source_row_numbers"] = [2]
+    duplicate_structure = deepcopy(payload)
+    issue = next(
+        item for item in duplicate_structure["issues"] if item["code"] == "DUPLICATE_STRUCTURE"
+    )
+    issue["molecule_ids"] = ["wrong"]
+    overlap = deepcopy(payload)
+    issue = next(
+        item for item in overlap["issues"] if item["code"] == "OVERLAPPING_DEVELOPMENT_SET"
+    )
+    issue["source_row_numbers"] = [999]
+    for mutation in (duplicate_id, duplicate_structure, overlap):
+        with pytest.raises(ValidationError):
+            OverlapResult.model_validate(mutation)
+
+
+def test_older_rdkit_overlap_artifact_round_trips_without_recalculation(monkeypatch) -> None:
+    result = detect_development_overlap(
+        (_row("dev", "C[C@H](F)Cl", 2),),
+        (_row("val", "C[C@@H](F)Cl", 10),),
+    )
+    payload = result.model_dump(mode="json")
+    payload["provenance"]["rdkit_version"] = "2020.09.1"
+
+    def fail_if_recalculated(*_args, **_kwargs):
+        raise AssertionError("Persisted overlap validation must not invoke RDKit stereo analysis.")
+
+    monkeypatch.setattr(
+        "pharmvalidate.datasets.overlap.Chem.FindPotentialStereo", fail_if_recalculated
+    )
+    restored = OverlapResult.model_validate(payload)
+    assert restored.provenance.rdkit_version == "2020.09.1"
