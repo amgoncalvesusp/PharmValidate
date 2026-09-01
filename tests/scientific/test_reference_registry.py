@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from types import MappingProxyType
+from urllib.parse import urlparse
+
+import pytest
+from pydantic import ValidationError
+
+from pharmvalidate.validation.reference_registry import (
+    METRIC_REGISTRY,
+    REQUIRED_METRIC_COVERAGE,
+    MetricAvailability,
+    MetricDefinition,
+    MetricId,
+    MetricOracleCatalog,
+    list_metrics,
+    load_oracle_catalog,
+    lookup_metric,
+)
+
+REFERENCE_PATH = Path(__file__).parent / "reference_values" / "metrics_reference.json"
+DOCS_PATH = Path(__file__).parents[2] / "docs" / "scientific-reference" / "metrics.md"
+
+REQUIRED_TERMS = {
+    "ROC curve",
+    "ROC-AUC",
+    "ROC-AUC 95% CI",
+    "PR curve",
+    "Average Precision",
+    "PR-AUC",
+    "TP",
+    "TN",
+    "FP",
+    "FN",
+    "Sensitivity",
+    "Recall",
+    "Specificity",
+    "Precision",
+    "PPV",
+    "NPV",
+    "Accuracy",
+    "Balanced accuracy",
+    "F1",
+    "MCC",
+    "Youden J",
+    "EF1%",
+    "EF2%",
+    "EF5%",
+    "EF10%",
+    "BEDROC",
+    "Yield of Actives",
+    "YA",
+    "GH",
+    "AAC",
+}
+
+
+def _catalog_payload() -> dict[str, object]:
+    return json.loads(REFERENCE_PATH.read_text(encoding="utf-8"))
+
+
+def test_registry_has_stable_versioned_ids_and_complete_required_mapping() -> None:
+    assert isinstance(METRIC_REGISTRY, MappingProxyType)
+    assert set(METRIC_REGISTRY) == set(MetricId)
+    assert set(REQUIRED_METRIC_COVERAGE) == REQUIRED_TERMS
+    assert set(REQUIRED_METRIC_COVERAGE.values()) == set(MetricId)
+    assert tuple(item.id for item in list_metrics()) == tuple(MetricId)
+
+    for metric_id, entry in METRIC_REGISTRY.items():
+        assert metric_id.value.startswith("pharmvalidate.metric.")
+        assert metric_id.value.endswith(".v1")
+        assert entry.id is metric_id
+        assert lookup_metric(metric_id) is entry
+        assert lookup_metric(metric_id.value) is entry
+
+
+def test_registry_entries_are_complete_and_unambiguous() -> None:
+    seen_names: set[str] = set()
+    for entry in list_metrics():
+        names = (entry.canonical_name, *entry.aliases)
+        normalized = {name.casefold() for name in names}
+        assert len(normalized) == len(names)
+        assert not seen_names.intersection(normalized)
+        seen_names.update(normalized)
+        assert entry.input_type.value
+        assert entry.direction.value
+        assert entry.edge_cases
+        assert entry.references
+        assert entry.oracle_id
+        for reference in entry.references:
+            assert reference.doi or reference.url
+            if reference.doi:
+                assert reference.doi.startswith("10.") and "/" in reference.doi
+            if reference.url:
+                parsed = urlparse(reference.url)
+                assert parsed.scheme == "https" and parsed.netloc
+
+        if entry.availability is MetricAvailability.AVAILABLE:
+            assert entry.formula and entry.formula.strip()
+            assert entry.symbols
+            assert entry.tolerance is not None and math.isfinite(entry.tolerance)
+        else:
+            assert entry.formula is None
+            assert entry.tolerance is None
+            assert entry.status_reason
+
+
+def test_frozen_nomenclature_and_early_recognition_formulas() -> None:
+    ap = METRIC_REGISTRY[MetricId.AVERAGE_PRECISION]
+    pr_auc = METRIC_REGISTRY[MetricId.PR_AUC_TRAPEZOIDAL]
+    assert ap.formula == "AP = sum_n ((R_n - R_{n-1}) * P_n)"
+    assert "non-interpolated" in ap.edge_cases
+    assert pr_auc.canonical_name == "PR-AUC"
+    assert "trapezoidal" in (pr_auc.formula or "").casefold()
+    assert set(ap.aliases).isdisjoint(pr_auc.aliases)
+
+    expected_fractions = {
+        MetricId.EF_1_PERCENT: 0.01,
+        MetricId.EF_2_PERCENT: 0.02,
+        MetricId.EF_5_PERCENT: 0.05,
+        MetricId.EF_10_PERCENT: 0.10,
+    }
+    for metric_id, fraction in expected_fractions.items():
+        entry = METRIC_REGISTRY[metric_id]
+        assert entry.parameters["fraction"] == fraction
+        assert entry.parameters["top_k"] == "ceil(f * D)"
+        assert entry.formula == "Ht = ceil(f * D); EF_f = (Ha / Ht) / (A / D)"
+
+    ya = METRIC_REGISTRY[MetricId.YIELD_OF_ACTIVES]
+    assert ya.formula == "Yield of Actives = Ha / Ht"
+    assert "YA" in ya.aliases
+    assert "Ha / A" not in (ya.formula or "")
+
+    gh = METRIC_REGISTRY[MetricId.GH_SCORE]
+    assert gh.formula == "GH = (Ha / (4 * Ht * A)) * (3 * A + Ht) * (1 - (Ht - Ha) / (D - A))"
+
+    bedroc = METRIC_REGISTRY[MetricId.BEDROC]
+    assert bedroc.parameters["alpha_required"] is True
+    assert all(component in (bedroc.formula or "") for component in ("RIE", "RIEmax", "RIEmin"))
+
+    aac = METRIC_REGISTRY[MetricId.AAC]
+    assert aac.availability is MetricAvailability.BLOCKED
+    assert aac.formula is None and aac.tolerance is None
+    assert "AAC" in (aac.status_reason or "")
+    assert "AUAC" in (aac.status_reason or "")
+
+
+def test_oracle_catalog_is_schema_versioned_complete_and_source_attributed() -> None:
+    catalog = load_oracle_catalog(REFERENCE_PATH)
+    assert catalog.schema_version == "1.0.0"
+    assert {source.id for source in catalog.sources} == {
+        "manual-rational-2026-09-01",
+        "manual-delong-2026-09-01",
+        "rdkit-2026.03.5",
+        "scikit-learn-1.8.0",
+    }
+    assert all(source.citation and source.url for source in catalog.sources)
+
+    covered: set[MetricId] = set()
+    blocked: set[MetricId] = set()
+    for dataset in catalog.datasets:
+        covered.update(dataset.expected)
+        blocked.update(dataset.blocked_metrics)
+        assert dataset.source_ids
+    assert covered | blocked == set(MetricId)
+    assert not covered.intersection(blocked)
+    assert blocked == {MetricId.AAC}
+
+
+def test_oracle_values_freeze_independent_expected_results() -> None:
+    catalog = load_oracle_catalog(REFERENCE_PATH)
+    datasets = {dataset.id: dataset for dataset in catalog.datasets}
+
+    ranking = datasets["ranking-core-v1"]
+    assert ranking.expected[MetricId.AVERAGE_PRECISION] == pytest.approx(5 / 6)
+    assert ranking.expected[MetricId.PR_AUC_TRAPEZOIDAL] == pytest.approx(19 / 24)
+    assert ranking.expected[MetricId.ROC_AUC] == pytest.approx(0.75)
+
+    early = datasets["ya-gh-cutoff-v1"]
+    assert early.auxiliary_expected["recall_at_cutoff"] == pytest.approx(2 / 3)
+    assert early.auxiliary_expected["ef_at_cutoff"] == pytest.approx(10 / 3)
+    assert early.expected[MetricId.YIELD_OF_ACTIVES] == pytest.approx(1.0)
+    assert early.expected[MetricId.GH_SCORE] == pytest.approx(11 / 12)
+
+    ef = datasets["ef-fractions-v1"]
+    assert ef.expected[MetricId.EF_1_PERCENT] == pytest.approx(20.0)
+    assert ef.expected[MetricId.EF_2_PERCENT] == pytest.approx(20.0)
+    assert ef.expected[MetricId.EF_5_PERCENT] == pytest.approx(12.0)
+    assert ef.expected[MetricId.EF_10_PERCENT] == pytest.approx(8.0)
+
+    bedroc = datasets["bedroc-alpha20-v1"]
+    assert bedroc.inputs["alpha"] == pytest.approx(20.0)
+    assert bedroc.expected[MetricId.BEDROC] == pytest.approx(
+        0.882980342483294,
+        abs=1e-12,
+    )
+
+    aac = datasets["aac-blocked-v1"]
+    assert not aac.expected
+    assert MetricId.AAC in aac.blocked_metrics
+
+
+def test_registry_and_catalog_are_deeply_immutable() -> None:
+    entry = lookup_metric(MetricId.EF_1_PERCENT)
+    with pytest.raises(TypeError):
+        METRIC_REGISTRY[MetricId.EF_1_PERCENT] = entry  # type: ignore[index]
+    with pytest.raises(TypeError):
+        entry.symbols["f"] = "changed"  # type: ignore[index]
+    with pytest.raises(ValidationError):
+        entry.formula = "changed"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        entry.model_copy(update={"tolerance": float("nan")})
+
+    catalog = load_oracle_catalog(REFERENCE_PATH)
+    with pytest.raises(TypeError):
+        catalog.datasets[0].inputs["scores"] = (1.0,)  # type: ignore[index]
+    scores = catalog.datasets[0].inputs["scores"]
+    assert isinstance(scores, tuple)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"unexpected": "field"},
+        {"tolerance": float("nan")},
+        {"tolerance": True},
+        {"references": []},
+        {"edge_cases": []},
+        {"symbols": {" A ": "first", "A": "collision"}},
+        {"references": [{"kind": "doi", "citation": "bad", "doi": "not-a-doi"}]},
+        {"references": [{"kind": "doi", "citation": "missing DOI", "url": "https://example.org"}]},
+        {
+            "availability": "blocked",
+            "formula": "not allowed",
+            "tolerance": 1e-12,
+            "status_reason": "contradictory",
+        },
+    ],
+)
+def test_metric_definition_rejects_hostile_or_contradictory_payloads(
+    update: dict[str, object],
+) -> None:
+    payload = lookup_metric(MetricId.ROC_AUC).model_dump(mode="json")
+    payload.update(update)
+    with pytest.raises(ValidationError):
+        MetricDefinition.model_validate(payload)
+
+
+def test_oracle_schema_rejects_drift_nonfinite_and_coercive_values(tmp_path: Path) -> None:
+    payload = _catalog_payload()
+    payload["unexpected"] = True
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    payload = _catalog_payload()
+    sources = payload["sources"]
+    assert isinstance(sources, list)
+    first_source = sources[0]
+    assert isinstance(first_source, dict)
+    first_source["accessed_on"] = "2026-99-99"
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    payload = _catalog_payload()
+    datasets = payload["datasets"]
+    assert isinstance(datasets, list)
+    first = datasets[0]
+    assert isinstance(first, dict)
+    expected = first["expected"]
+    assert isinstance(expected, dict)
+    expected[MetricId.ROC_AUC.value] = "0.75"
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    hostile = tmp_path / "nan.json"
+    hostile.write_text('{"schema_version":"1.0.0","sources":[],"datasets":[NaN]}')
+    with pytest.raises(ValueError, match="non-standard JSON constant"):
+        load_oracle_catalog(hostile)
+
+
+def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:
+    documentation = DOCS_PATH.read_text(encoding="utf-8")
+    for entry in list_metrics():
+        assert entry.id.value in documentation
+        assert entry.canonical_name in documentation
+    assert "AP is not PR-AUC" in documentation
+    assert "Ht = ceil(f * D)" in documentation
+    assert "Yield of Actives = Ha / Ht" in documentation
+    assert "AAC is blocked" in documentation
+    assert "10.1021/ci600426e" in documentation
+    assert "10.1016/j.ddtec.2010.11.004" in documentation
+    assert "scikit-learn 1.8.0" in documentation
+    assert "RDKit 2026.03.5" in documentation

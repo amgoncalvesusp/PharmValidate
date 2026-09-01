@@ -1,0 +1,179 @@
+{
+  "schema_version": "1.0.0",
+  "sources": [
+    {
+      "id": "manual-rational-2026-09-01",
+      "kind": "manual",
+      "name": "Independent rational-arithmetic calculations",
+      "version": "1",
+      "citation": "Hand calculations from the frozen formulas, independently recorded before metric implementation.",
+      "url": "https://docs.python.org/3/library/fractions.html",
+      "accessed_on": "2026-09-01"
+    },
+    {
+      "id": "manual-delong-2026-09-01",
+      "kind": "publication",
+      "name": "DeLong covariance calculation",
+      "version": "1988 formula",
+      "citation": "DeLong ER, DeLong DM, Clarke-Pearson DL. Comparing the areas under two or more correlated ROC curves. Biometrics. 1988;44:837-845.",
+      "url": "https://doi.org/10.2307/2531595",
+      "accessed_on": "2026-09-01"
+    },
+    {
+      "id": "rdkit-2026.03.5",
+      "kind": "official_implementation",
+      "name": "RDKit CalcBEDROC",
+      "version": "2026.03.5",
+      "citation": "RDKit rdkit.ML.Scoring.Scoring.CalcBEDROC official implementation.",
+      "url": "https://www.rdkit.org/docs/source/rdkit.ML.Scoring.Scoring.html",
+      "accessed_on": "2026-09-01"
+    },
+    {
+      "id": "scikit-learn-1.8.0",
+      "kind": "official_implementation",
+      "name": "scikit-learn metrics",
+      "version": "1.8.0",
+      "citation": "scikit-learn official roc_curve, roc_auc_score, precision_recall_curve, average_precision_score, and auc implementations.",
+      "url": "https://scikit-learn.org/stable/api/sklearn.metrics.html",
+      "accessed_on": "2026-09-01"
+    }
+  ],
+  "datasets": [
+    {
+      "id": "ranking-core-v1",
+      "source_ids": ["scikit-learn-1.8.0", "manual-delong-2026-09-01"],
+      "inputs": {
+        "y_true": [0, 0, 1, 1],
+        "scores": [0.1, 0.4, 0.35, 0.8],
+        "higher_is_better": 1
+      },
+      "expected": {
+        "pharmvalidate.metric.roc_curve.v1": {
+          "fpr": [0.0, 0.0, 0.5, 0.5, 1.0],
+          "tpr": [0.0, 0.5, 0.5, 1.0, 1.0],
+          "finite_thresholds": [0.8, 0.4, 0.35, 0.1]
+        },
+        "pharmvalidate.metric.roc_auc.v1": 0.75,
+        "pharmvalidate.metric.roc_auc_ci95.v1": {
+          "confidence_level": 0.95,
+          "delong_variance": 0.125,
+          "lower_clipped": 0.05704808782516124,
+          "upper_clipped": 1.0
+        },
+        "pharmvalidate.metric.pr_curve.v1": {
+          "precision": [0.5, 0.6666666666666666, 0.5, 1.0, 1.0],
+          "recall": [1.0, 1.0, 0.5, 0.5, 0.0],
+          "thresholds": [0.1, 0.35, 0.4, 0.8]
+        },
+        "pharmvalidate.metric.average_precision.v1": 0.8333333333333333,
+        "pharmvalidate.metric.pr_auc_trapezoidal.v1": 0.7916666666666666
+      },
+      "tolerances": {
+        "pharmvalidate.metric.roc_curve.v1": 1e-12,
+        "pharmvalidate.metric.roc_auc.v1": 1e-12,
+        "pharmvalidate.metric.roc_auc_ci95.v1": 1e-12,
+        "pharmvalidate.metric.pr_curve.v1": 1e-12,
+        "pharmvalidate.metric.average_precision.v1": 1e-12,
+        "pharmvalidate.metric.pr_auc_trapezoidal.v1": 1e-12
+      },
+      "auxiliary_expected": {},
+      "blocked_metrics": {},
+      "notes": ["AP and trapezoidal PR-AUC intentionally differ on this ranking."]
+    },
+    {
+      "id": "classification-threshold-v1",
+      "source_ids": ["manual-rational-2026-09-01"],
+      "inputs": {
+        "y_true": [0, 0, 1, 1],
+        "scores": [0.1, 0.4, 0.35, 0.8],
+        "threshold": 0.5,
+        "higher_is_better": 1
+      },
+      "expected": {
+        "pharmvalidate.metric.confusion_counts.v1": {"tp": 1, "tn": 2, "fp": 0, "fn": 1},
+        "pharmvalidate.metric.sensitivity.v1": 0.5,
+        "pharmvalidate.metric.specificity.v1": 1.0,
+        "pharmvalidate.metric.precision.v1": 1.0,
+        "pharmvalidate.metric.npv.v1": 0.6666666666666666,
+        "pharmvalidate.metric.accuracy.v1": 0.75,
+        "pharmvalidate.metric.balanced_accuracy.v1": 0.75,
+        "pharmvalidate.metric.f1.v1": 0.6666666666666666,
+        "pharmvalidate.metric.mcc.v1": 0.8164965809277261,
+        "pharmvalidate.metric.youden_j.v1": 0.5
+      },
+      "tolerances": {
+        "pharmvalidate.metric.confusion_counts.v1": 0.0,
+        "pharmvalidate.metric.sensitivity.v1": 1e-12,
+        "pharmvalidate.metric.specificity.v1": 1e-12,
+        "pharmvalidate.metric.precision.v1": 1e-12,
+        "pharmvalidate.metric.npv.v1": 1e-12,
+        "pharmvalidate.metric.accuracy.v1": 1e-12,
+        "pharmvalidate.metric.balanced_accuracy.v1": 1e-12,
+        "pharmvalidate.metric.f1.v1": 1e-12,
+        "pharmvalidate.metric.mcc.v1": 1e-12,
+        "pharmvalidate.metric.youden_j.v1": 1e-12
+      },
+      "auxiliary_expected": {},
+      "blocked_metrics": {},
+      "notes": ["Counts and derived values are exact manual calculations at threshold 0.5."]
+    },
+    {
+      "id": "ya-gh-cutoff-v1",
+      "source_ids": ["manual-rational-2026-09-01"],
+      "inputs": {"D": 10, "A": 3, "active_ranks": [1, 2, 6], "Ht": 2, "Ha": 2},
+      "expected": {
+        "pharmvalidate.metric.yield_of_actives.v1": 1.0,
+        "pharmvalidate.metric.gh.v1": 0.9166666666666666
+      },
+      "tolerances": {
+        "pharmvalidate.metric.yield_of_actives.v1": 1e-12,
+        "pharmvalidate.metric.gh.v1": 1e-12
+      },
+      "auxiliary_expected": {"recall_at_cutoff": 0.6666666666666666, "ef_at_cutoff": 3.3333333333333335},
+      "blocked_metrics": {},
+      "notes": ["Yield of Actives is 1 while recall is 2/3; the terms are not interchangeable."]
+    },
+    {
+      "id": "ef-fractions-v1",
+      "source_ids": ["manual-rational-2026-09-01"],
+      "inputs": {"D": 100, "A": 5, "active_ranks": [1, 2, 5, 10, 50]},
+      "expected": {
+        "pharmvalidate.metric.ef_1_percent.v1": 20.0,
+        "pharmvalidate.metric.ef_2_percent.v1": 20.0,
+        "pharmvalidate.metric.ef_5_percent.v1": 12.0,
+        "pharmvalidate.metric.ef_10_percent.v1": 8.0
+      },
+      "tolerances": {
+        "pharmvalidate.metric.ef_1_percent.v1": 1e-12,
+        "pharmvalidate.metric.ef_2_percent.v1": 1e-12,
+        "pharmvalidate.metric.ef_5_percent.v1": 1e-12,
+        "pharmvalidate.metric.ef_10_percent.v1": 1e-12
+      },
+      "auxiliary_expected": {},
+      "blocked_metrics": {},
+      "notes": ["Each Ht is ceil(f * D)."]
+    },
+    {
+      "id": "bedroc-alpha20-v1",
+      "source_ids": ["rdkit-2026.03.5"],
+      "inputs": {"D": 10, "A": 2, "active_ranks": [1, 4], "alpha": 20.0},
+      "expected": {"pharmvalidate.metric.bedroc.v1": 0.882980342483294},
+      "tolerances": {"pharmvalidate.metric.bedroc.v1": 1e-12},
+      "auxiliary_expected": {},
+      "blocked_metrics": {},
+      "notes": ["Ranks are one-based and sorted best first before CalcBEDROC."]
+    },
+    {
+      "id": "aac-blocked-v1",
+      "source_ids": ["manual-rational-2026-09-01"],
+      "inputs": {},
+      "expected": {},
+      "tolerances": {},
+      "auxiliary_expected": {},
+      "blocked_metrics": {
+        "pharmvalidate.metric.aac.v1": "AAC is ambiguous versus AUAC; the project owner must approve an exact definition before implementation."
+      },
+      "notes": ["No fabricated numeric value or tolerance is stored."]
+    }
+  ]
+}
