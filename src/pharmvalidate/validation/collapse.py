@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from enum import Enum
-from typing import Any, Self
+from hashlib import sha256
+from hmac import compare_digest
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
 
@@ -18,6 +21,9 @@ from pharmvalidate.domain.pharmacophore import (
     ResultState,
     ScoreDirection,
 )
+
+INPUT_EVIDENCE_SCHEMA_VERSION = "1"
+_INPUT_EVIDENCE_DOMAIN = "pharmvalidate.parent-collapse.input-evidence"
 
 
 class AggregationUnit(str, Enum):
@@ -49,6 +55,8 @@ class ParentPharmacophoreResult(FrozenDomainModel):
     no_hit_count: int = Field(ge=0)
     missing_failed_count: int = Field(ge=0)
     aggregation_policy: AggregationPolicy
+    input_evidence_schema_version: Literal["1"] = INPUT_EVIDENCE_SCHEMA_VERSION
+    input_evidence_sha256: str
     metadata: Mapping[str, object] = Field(default_factory=dict)
 
     @field_validator("parent_molecule_id", "group_microspecies_id")
@@ -74,6 +82,16 @@ class ParentPharmacophoreResult(FrozenDomainModel):
         if value is not None and not math.isfinite(value):
             raise ValueError("Collapsed scores must be finite JSON numbers.")
         return value
+
+    @field_validator("input_evidence_sha256")
+    @classmethod
+    def _validate_input_evidence_sha256(cls, value: str) -> str:
+        normalized = value.lower()
+        if len(normalized) != 64 or any(
+            character not in "0123456789abcdef" for character in normalized
+        ):
+            raise ValueError("input_evidence_sha256 must be a SHA-256 hexadecimal digest.")
+        return normalized
 
     @field_validator("source_observations", mode="before")
     @classmethod
@@ -114,6 +132,12 @@ class ParentPharmacophoreResult(FrozenDomainModel):
         _validate_evidence_members(observations, self.aggregation_policy)
         if tuple(sorted(observations, key=_provenance_sort_key)) != self.source_observations:
             raise ValueError("Source observations must retain deterministic order.")
+        expected_fingerprint = calculate_input_evidence_sha256(
+            observations,
+            self.aggregation_policy,
+        )
+        if not compare_digest(self.input_evidence_sha256, expected_fingerprint):
+            raise ValueError("Collapsed input evidence fingerprint does not match its inputs.")
         counts = self.valid_score_count + self.no_hit_count + self.missing_failed_count
         if (
             counts != self.observation_count
@@ -301,6 +325,7 @@ def _collapse_group(
         no_hit_count=no_hit_count,
         missing_failed_count=missing_count,
         aggregation_policy=policy,
+        input_evidence_sha256=calculate_input_evidence_sha256(ordered, policy),
         metadata=_aggregation_metadata(policy),
     )
 
@@ -332,8 +357,76 @@ def _json_ready_update(value: object, *, deep: bool) -> object:
 def _aggregation_metadata(policy: AggregationPolicy) -> dict[str, str]:
     return {
         "analysis_unit": policy.analysis_unit.value,
+        "integrity_scope": "checksum_not_authentication",
         "tie_breaker": "source_provenance_then_lineage",
     }
+
+
+def calculate_input_evidence_sha256(
+    observations: Sequence[PharmacophoreObservation],
+    aggregation_policy: AggregationPolicy,
+) -> str:
+    """Fingerprint canonical inputs for self-contained integrity, not authentication.
+
+    A caller that needs protection from malicious checksum recomputation must retain this
+    digest in a trusted external manifest. PharmValidate project manifests are introduced in
+    Task 17; this helper performs no hidden I/O and uses no secret key.
+    """
+
+    policy = _validated_policy(aggregation_policy)
+    canonical = _canonical_input_observations(observations, policy)
+    payload = {
+        "aggregation_policy": policy.model_dump(mode="json"),
+        "domain": _INPUT_EVIDENCE_DOMAIN,
+        "schema_version": INPUT_EVIDENCE_SCHEMA_VERSION,
+        "source_observations": [item.model_dump(mode="json") for item in canonical],
+    }
+    encoded = json.dumps(
+        payload,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    domain_separated = _INPUT_EVIDENCE_DOMAIN.encode("ascii") + b"\x00" + encoded
+    return sha256(domain_separated).hexdigest()
+
+
+def verify_input_evidence(
+    result: ParentPharmacophoreResult,
+    trusted_observations: Sequence[PharmacophoreObservation],
+    trusted_policy: AggregationPolicy,
+) -> bool:
+    """Compare a result with caller-supplied trusted inputs without reading source files.
+
+    This supports future external manifest anchoring. A bare checksum remains recomputable and
+    therefore is not an authenticity proof or digital signature.
+    """
+
+    expected = calculate_input_evidence_sha256(trusted_observations, trusted_policy)
+    return compare_digest(result.input_evidence_sha256, expected)
+
+
+def _validated_policy(policy: AggregationPolicy) -> AggregationPolicy:
+    if not isinstance(policy, AggregationPolicy):
+        raise TypeError("aggregation_policy must be an AggregationPolicy.")
+    return AggregationPolicy.model_validate(policy.model_dump(mode="json"))
+
+
+def _canonical_input_observations(
+    observations: Sequence[PharmacophoreObservation],
+    policy: AggregationPolicy,
+) -> tuple[PharmacophoreObservation, ...]:
+    if not observations:
+        raise ValueError("Input evidence requires at least one source observation.")
+    validated: list[PharmacophoreObservation] = []
+    for item in observations:
+        if not isinstance(item, PharmacophoreObservation):
+            raise TypeError("Input evidence members must be PharmacophoreObservation objects.")
+        validated.append(PharmacophoreObservation.model_validate(item.model_dump(mode="json")))
+    _reject_duplicate_provenance(validated)
+    _validate_evidence_members(validated, policy)
+    return tuple(sorted(validated, key=_provenance_sort_key))
 
 
 def _derived_values(
@@ -443,6 +536,9 @@ def _reject_duplicate_provenance(observations: Sequence[PharmacophoreObservation
 __all__ = [
     "AggregationPolicy",
     "AggregationUnit",
+    "INPUT_EVIDENCE_SCHEMA_VERSION",
     "ParentPharmacophoreResult",
+    "calculate_input_evidence_sha256",
     "collapse_to_parent",
+    "verify_input_evidence",
 ]

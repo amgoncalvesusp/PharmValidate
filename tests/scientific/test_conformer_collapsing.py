@@ -17,10 +17,13 @@ from pharmvalidate.domain import (
     ScoreDirection,
 )
 from pharmvalidate.validation import (
+    INPUT_EVIDENCE_SCHEMA_VERSION,
     AggregationPolicy,
     AggregationUnit,
     ParentPharmacophoreResult,
+    calculate_input_evidence_sha256,
     collapse_to_parent,
+    verify_input_evidence,
 )
 
 
@@ -319,7 +322,7 @@ def test_persisted_observation_evidence_rejects_every_partial_derived_forgery() 
 
     payload = result.model_dump(mode="json")
     payload["source_observations"] = payload["source_observations"][:1]
-    with pytest.raises(ValidationError, match="count"):
+    with pytest.raises(ValidationError, match="input evidence fingerprint"):
         ParentPharmacophoreResult.model_validate(payload)
 
     payload = result.model_dump(mode="json")
@@ -411,3 +414,139 @@ def test_persisted_microspecies_evidence_rejects_cross_group_member() -> None:
 
     with pytest.raises(ValidationError, match="microspecies group"):
         ParentPharmacophoreResult.model_validate(payload)
+
+
+def _payload_with_original_fingerprint(
+    original: ParentPharmacophoreResult,
+    rewritten: ParentPharmacophoreResult,
+) -> dict[str, object]:
+    payload = rewritten.model_dump(mode="json")
+    payload["input_evidence_sha256"] = original.input_evidence_sha256
+    payload["input_evidence_schema_version"] = original.input_evidence_schema_version
+    return payload
+
+
+def test_input_fingerprint_rejects_coordinated_evidence_and_derived_rewrites() -> None:
+    observations = [
+        _observation("P", 2, score=3.0, microspecies="ms-a"),
+        _observation("P", 3, score=1.0, microspecies="ms-a"),
+    ]
+    original = collapse_to_parent(observations, AggregationPolicy())[0]
+    rewrites = [
+        collapse_to_parent(observations[:1], AggregationPolicy())[0],
+        collapse_to_parent(
+            [
+                _observation("OTHER", 2, score=3.0, microspecies="ms-a"),
+                _observation("OTHER", 3, score=1.0, microspecies="ms-a"),
+            ],
+            AggregationPolicy(),
+        )[0],
+        collapse_to_parent(
+            [
+                _observation(
+                    "P",
+                    2,
+                    score=3.0,
+                    microspecies="ms-a",
+                    experimental_class=DatasetClass.DECOY,
+                ),
+                _observation(
+                    "P",
+                    3,
+                    score=1.0,
+                    microspecies="ms-a",
+                    experimental_class=DatasetClass.DECOY,
+                ),
+            ],
+            AggregationPolicy(),
+        )[0],
+        collapse_to_parent(
+            [
+                _observation("P", 2, score=None, state=ResultState.NO_HIT),
+                _observation("P", 3, score=None, state=ResultState.NO_HIT),
+            ],
+            AggregationPolicy(),
+        )[0],
+        collapse_to_parent(
+            observations,
+            AggregationPolicy(analysis_unit=AggregationUnit.MICROSPECIES),
+        )[0],
+        collapse_to_parent(
+            [
+                _observation(
+                    "P",
+                    2,
+                    score=3.0,
+                    microspecies="ms-a",
+                    direction=ScoreDirection.LOWER_IS_BETTER,
+                ),
+                _observation(
+                    "P",
+                    3,
+                    score=1.0,
+                    microspecies="ms-a",
+                    direction=ScoreDirection.LOWER_IS_BETTER,
+                ),
+            ],
+            AggregationPolicy(),
+        )[0],
+    ]
+
+    for rewritten in rewrites:
+        payload = _payload_with_original_fingerprint(original, rewritten)
+        with pytest.raises(ValidationError, match="input evidence fingerprint"):
+            ParentPharmacophoreResult.model_validate(payload)
+
+
+def test_input_fingerprint_rejects_coordinated_model_copy_update() -> None:
+    observations = [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)]
+    original = collapse_to_parent(observations, AggregationPolicy())[0]
+    rewritten = collapse_to_parent(observations[:1], AggregationPolicy())[0]
+    update = rewritten.model_dump(mode="json")
+    update.pop("input_evidence_sha256")
+    update.pop("input_evidence_schema_version")
+
+    with pytest.raises(ValidationError, match="input evidence fingerprint"):
+        original.model_copy(update=update, deep=True)
+
+
+def test_input_fingerprint_is_stable_validated_and_verifiable_against_trusted_inputs() -> None:
+    observations = [_observation("P", 2, score=3.0), _observation("P", 3, score=1.0)]
+    policy = AggregationPolicy()
+    forward = collapse_to_parent(observations, policy)[0]
+    reverse = collapse_to_parent(list(reversed(observations)), policy)[0]
+
+    assert forward.input_evidence_schema_version == INPUT_EVIDENCE_SCHEMA_VERSION
+    assert forward.input_evidence_sha256 == reverse.input_evidence_sha256
+    assert forward.input_evidence_sha256 == calculate_input_evidence_sha256(observations, policy)
+    assert verify_input_evidence(forward, observations, policy)
+    assert not verify_input_evidence(forward, observations[:1], policy)
+    assert ParentPharmacophoreResult.model_validate_json(forward.model_dump_json()) == forward
+    assert forward.metadata["integrity_scope"] == "checksum_not_authentication"
+
+    payload = forward.model_dump(mode="json")
+    payload["input_evidence_sha256"] = "f" * 64
+    with pytest.raises(ValidationError, match="input evidence fingerprint"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = forward.model_dump(mode="json")
+    payload["input_evidence_sha256"] = "not-a-digest"
+    with pytest.raises(ValidationError, match="SHA-256"):
+        ParentPharmacophoreResult.model_validate(payload)
+
+    payload = forward.model_dump(mode="json")
+    payload["input_evidence_schema_version"] = "2"
+    with pytest.raises(ValidationError):
+        ParentPharmacophoreResult.model_validate(payload)
+
+
+def test_external_verification_detects_recomputed_checksum_boundary() -> None:
+    original_observations = [_observation("P", 2, score=3.0)]
+    rewritten_observations = [_observation("P", 2, score=999.0)]
+    policy = AggregationPolicy()
+    original = collapse_to_parent(original_observations, policy)[0]
+    rewritten = collapse_to_parent(rewritten_observations, policy)[0]
+
+    assert verify_input_evidence(rewritten, rewritten_observations, policy)
+    assert not verify_input_evidence(rewritten, original_observations, policy)
+    assert original.input_evidence_sha256 != rewritten.input_evidence_sha256
