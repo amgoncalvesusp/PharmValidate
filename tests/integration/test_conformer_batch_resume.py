@@ -128,6 +128,13 @@ def _rewrite_first_shard_record_property(
     writer.close()
 
 
+def _rewrite_shard_records(shard_path: Path, molecules: list[Chem.Mol]) -> None:
+    writer = Chem.SDWriter(str(shard_path))
+    for molecule in molecules:
+        writer.write(molecule)
+    writer.close()
+
+
 def test_interrupted_run_resumes_without_duplicate_ids_or_recompute(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -235,6 +242,42 @@ def test_resume_rejects_checkpoint_hash_mismatch(tmp_path: Path) -> None:
         )
 
 
+def test_resume_rejects_legacy_checkpoint_without_shard_evidence(tmp_path: Path) -> None:
+    records = _build_records()
+    output_dir = tmp_path / "batch"
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    run_conformer_batch(
+        records=records[:1],
+        config=_batch_config(),
+        output_dir=output_dir,
+        checkpoint=checkpoint_path,
+        cancellation_token=CancellationToken(),
+    )
+
+    checkpoint_path.write_text(
+        """
+        {
+          "schema_version": 1,
+          "seed_rule_version": "parent-seed-v1",
+          "input_sha256": "legacy",
+          "config_sha256": "legacy",
+          "completed_parent_uuids": ["00000000-0000-4000-8000-000000000001"]
+        }
+        """.strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConformerBatchCheckpointMismatchError):
+        run_conformer_batch(
+            records=records[:1],
+            config=_batch_config(),
+            output_dir=output_dir,
+            checkpoint=checkpoint_path,
+            cancellation_token=CancellationToken(),
+        )
+
+
 def test_parent_seed_is_independent_of_input_order(tmp_path: Path) -> None:
     records = _build_records()
     forward = run_conformer_batch(
@@ -323,6 +366,91 @@ def test_resume_rejects_valid_but_swapped_completed_shards(tmp_path: Path) -> No
         run_conformer_batch(
             records=records[:2],
             config=_batch_config(),
+            output_dir=output_dir,
+            checkpoint=checkpoint_path,
+            cancellation_token=CancellationToken(),
+        )
+
+
+def test_resume_rejects_truncated_same_parent_completed_shard(tmp_path: Path) -> None:
+    records = _build_records()
+    output_dir = tmp_path / "batch"
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    run_conformer_batch(
+        records=records[:1],
+        config=_batch_config(max_conformers=3),
+        output_dir=output_dir,
+        checkpoint=checkpoint_path,
+        cancellation_token=CancellationToken(),
+    )
+
+    shard_path = output_dir / "shards" / f"{records[0].parent_record.uuid}.sdf"
+    molecules = _read_sdf_records(shard_path)
+    assert len(molecules) >= 2
+    _rewrite_shard_records(shard_path, molecules[:-1])
+
+    with pytest.raises(ConformerBatchShardValidationError):
+        run_conformer_batch(
+            records=records[:1],
+            config=_batch_config(max_conformers=3),
+            output_dir=output_dir,
+            checkpoint=checkpoint_path,
+            cancellation_token=CancellationToken(),
+        )
+
+
+def test_resume_rejects_reordered_same_parent_completed_shard(tmp_path: Path) -> None:
+    records = _build_records()
+    output_dir = tmp_path / "batch"
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    run_conformer_batch(
+        records=records[:1],
+        config=_batch_config(max_conformers=3),
+        output_dir=output_dir,
+        checkpoint=checkpoint_path,
+        cancellation_token=CancellationToken(),
+    )
+
+    shard_path = output_dir / "shards" / f"{records[0].parent_record.uuid}.sdf"
+    molecules = _read_sdf_records(shard_path)
+    assert len(molecules) >= 2
+    _rewrite_shard_records(shard_path, list(reversed(molecules)))
+
+    with pytest.raises(ConformerBatchShardValidationError):
+        run_conformer_batch(
+            records=records[:1],
+            config=_batch_config(max_conformers=3),
+            output_dir=output_dir,
+            checkpoint=checkpoint_path,
+            cancellation_token=CancellationToken(),
+        )
+
+
+def test_resume_rejects_same_parent_completed_shard_with_modified_content(tmp_path: Path) -> None:
+    records = _build_records()
+    output_dir = tmp_path / "batch"
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    run_conformer_batch(
+        records=records[:1],
+        config=_batch_config(max_conformers=3),
+        output_dir=output_dir,
+        checkpoint=checkpoint_path,
+        cancellation_token=CancellationToken(),
+    )
+
+    shard_path = output_dir / "shards" / f"{records[0].parent_record.uuid}.sdf"
+    molecules = _read_sdf_records(shard_path)
+    assert molecules
+    molecules[0].SetProp("MINIMIZER", "tampered")
+    _rewrite_shard_records(shard_path, molecules)
+
+    with pytest.raises(ConformerBatchShardValidationError):
+        run_conformer_batch(
+            records=records[:1],
+            config=_batch_config(max_conformers=3),
             output_dir=output_dir,
             checkpoint=checkpoint_path,
             cancellation_token=CancellationToken(),

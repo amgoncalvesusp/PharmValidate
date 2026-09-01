@@ -4,6 +4,7 @@ import math
 import os
 import tempfile
 from collections import defaultdict
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid5
@@ -27,6 +28,7 @@ from pharmvalidate.jobs.models import (
     ConformerBatchResult,
     ConformerBatchShardValidationError,
     ConformerManifestRow,
+    ConformerShardEvidence,
     require_safe_relative_locator,
 )
 from pharmvalidate.projects import checkpoints as checkpoint_module
@@ -84,6 +86,7 @@ def run_conformer_batch(
         records=record_list,
         config=config,
         completed_parent_uuids=(),
+        shard_evidence={},
     )
     if checkpoint_path.exists():
         checkpoint_state = checkpoint_module.read_conformer_batch_checkpoint(checkpoint_path)
@@ -115,13 +118,17 @@ def run_conformer_batch(
         if cancellation_token.is_cancelled:
             break
 
-        _write_parent_shard(parent, config, output_root)
+        parent_evidence = _write_parent_shard(parent, config, output_root)
         checkpoint_state = checkpoint_module.build_conformer_batch_checkpoint(
             records=record_list,
             config=config,
             completed_parent_uuids=(
                 checkpoint_state.completed_parent_uuids + (parent.parent_record.uuid,)
             ),
+            shard_evidence={
+                **dict(checkpoint_state.shard_evidence),
+                str(parent.parent_record.uuid): parent_evidence,
+            },
         )
         checkpoint_module.write_conformer_batch_checkpoint(checkpoint_path, checkpoint_state)
         total_conformer_count = _rebuild_derived_artifacts(
@@ -199,6 +206,7 @@ def _validate_completed_shards(
             expected_parent=expected_parent,
             master_seed=master_seed,
             expected_shard_path=None,
+            expected_evidence=checkpoint_state.shard_evidence.get(str(parent_uuid)),
         )
 
 
@@ -206,7 +214,7 @@ def _write_parent_shard(
     parent: ConformerBatchParent,
     config: ConformerBatchConfig,
     output_root: Path,
-) -> None:
+) -> ConformerShardEvidence:
     shard_path = _shard_path(output_root, parent.parent_record.uuid)
     shard_path.parent.mkdir(parents=True, exist_ok=True)
     records = _build_parent_records(parent, config)
@@ -236,8 +244,14 @@ def _write_parent_shard(
             expected_parent=parent,
             master_seed=config.conformer_config.master_seed,
             expected_shard_path=shard_path,
+            expected_evidence=None,
         )
         temp_path.replace(shard_path)
+        return _build_shard_evidence(
+            shard_path,
+            expected_parent=parent,
+            master_seed=config.conformer_config.master_seed,
+        )
     except OSError as exc:
         temp_path.unlink(missing_ok=True)
         raise ConformerBatchIOError(
@@ -376,6 +390,7 @@ def _rebuild_derived_artifacts(
             expected_parent=parent,
             master_seed=config.conformer_config.master_seed,
             expected_shard_path=None,
+            expected_evidence=checkpoint_state.shard_evidence.get(str(parent.parent_record.uuid)),
         )
         ensemble_chunks.append(_read_text_file(shard_path))
         for molecule in molecules:
@@ -465,6 +480,7 @@ def _read_validated_shard(
     expected_parent: ConformerBatchParent,
     master_seed: int,
     expected_shard_path: Path | None,
+    expected_evidence: ConformerShardEvidence | None,
 ) -> list[Mol]:
     shard_path = path.resolve()
     if not shard_path.exists():
@@ -488,6 +504,13 @@ def _read_validated_shard(
             expected_shard_path.resolve() if expected_shard_path is not None else None
         ),
     )
+    if expected_evidence is not None:
+        _validate_shard_evidence(
+            shard_path,
+            cast(list[Mol], molecules),
+            expected_parent=expected_parent,
+            expected_evidence=expected_evidence,
+        )
     validated: list[Mol] = []
     for molecule in molecules:
         assert molecule is not None
@@ -738,6 +761,133 @@ def _required_prop(molecule: Mol, property_name: str, shard_path: Path) -> str:
             details={"path": str(shard_path), "property": property_name},
         )
     return molecule.GetProp(property_name)
+
+
+def _build_shard_evidence(
+    shard_path: Path,
+    *,
+    expected_parent: ConformerBatchParent,
+    master_seed: int,
+) -> ConformerShardEvidence:
+    molecules = _read_sdf_records_for_evidence(shard_path)
+    return ConformerShardEvidence(
+        parent_uuid=expected_parent.parent_record.uuid,
+        sha256=_file_sha256(shard_path),
+        record_count=len(molecules),
+        conformer_id_digest=_ordered_record_digest(molecules, "CONFORMER_ID", shard_path),
+        variant_digest=_ordered_variant_digest(
+            molecules,
+            master_seed=master_seed,
+            shard_path=shard_path,
+        ),
+    )
+
+
+def _validate_shard_evidence(
+    shard_path: Path,
+    molecules: list[Mol],
+    *,
+    expected_parent: ConformerBatchParent,
+    expected_evidence: ConformerShardEvidence,
+) -> None:
+    observed_sha256 = _file_sha256(shard_path)
+    if observed_sha256 != expected_evidence.sha256:
+        raise ConformerBatchShardValidationError(
+            "Completed shard SHA-256 does not match checkpoint evidence.",
+            details={"path": str(shard_path), "expected_sha256": expected_evidence.sha256},
+        )
+    if len(molecules) != expected_evidence.record_count:
+        raise ConformerBatchShardValidationError(
+            "Completed shard record count does not match checkpoint evidence.",
+            details={
+                "path": str(shard_path),
+                "expected_record_count": expected_evidence.record_count,
+            },
+        )
+    conformer_id_digest = _ordered_record_digest(molecules, "CONFORMER_ID", shard_path)
+    if conformer_id_digest != expected_evidence.conformer_id_digest:
+        raise ConformerBatchShardValidationError(
+            "Completed shard conformer ordering does not match checkpoint evidence.",
+            details={
+                "path": str(shard_path),
+                "expected_conformer_id_digest": expected_evidence.conformer_id_digest,
+            },
+        )
+    variant_digest = _ordered_variant_digest(molecules, master_seed=0, shard_path=shard_path)
+    if variant_digest != expected_evidence.variant_digest:
+        raise ConformerBatchShardValidationError(
+            "Completed shard variant content does not match checkpoint evidence.",
+            details={
+                "path": str(shard_path),
+                "expected_variant_digest": expected_evidence.variant_digest,
+            },
+        )
+
+
+def _read_sdf_records_for_evidence(shard_path: Path) -> list[Mol]:
+    supplier = Chem.SDMolSupplier(str(shard_path), removeHs=False)
+    molecules = list(supplier)
+    if not molecules or any(molecule is None for molecule in molecules):
+        raise ConformerBatchShardValidationError(
+            f"Completed shard '{shard_path}' is corrupt or unreadable.",
+            details={"path": str(shard_path)},
+        )
+    return cast(list[Mol], molecules)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _ordered_record_digest(
+    molecules: list[Mol],
+    property_name: str,
+    shard_path: Path,
+) -> str:
+    values = [_required_prop(molecule, property_name, shard_path) for molecule in molecules]
+    return sha256("\n".join(values).encode("utf-8")).hexdigest()
+
+
+def _ordered_variant_digest(
+    molecules: list[Mol],
+    *,
+    master_seed: int,
+    shard_path: Path,
+) -> str:
+    payload_rows: list[str] = []
+    for molecule in molecules:
+        payload_rows.append(
+            "|".join(
+                (
+                    _required_prop(molecule, "PARENT_UUID", shard_path),
+                    _required_prop(molecule, "PARENT_ID", shard_path),
+                    _required_prop(molecule, "MICROSPECIES_UUID", shard_path),
+                    _required_prop(molecule, "MICROSPECIES_ID", shard_path),
+                    _required_prop(molecule, "STEREOISOMER_UUID", shard_path),
+                    _required_prop(molecule, "STEREOISOMER_ID", shard_path),
+                    _required_prop(molecule, "CONFORMER_UUID", shard_path),
+                    _required_prop(molecule, "CONFORMER_ID", shard_path),
+                    _required_prop(molecule, "COORDINATES_LOCATOR", shard_path),
+                    _required_prop(molecule, "SEED", shard_path),
+                    _required_prop(molecule, "MINIMIZER", shard_path),
+                    (
+                        molecule.GetProp("ENERGY_KCAL_MOL")
+                        if molecule.HasProp("ENERGY_KCAL_MOL")
+                        else ""
+                    ),
+                    (
+                        molecule.GetProp("DELTA_ENERGY_KCAL_MOL")
+                        if molecule.HasProp("DELTA_ENERGY_KCAL_MOL")
+                        else ""
+                    ),
+                )
+            )
+        )
+    return sha256("\n".join(payload_rows).encode("utf-8")).hexdigest()
 
 
 __all__ = ["run_conformer_batch"]

@@ -16,7 +16,7 @@ from pharmvalidate.chemistry.conformers import ConformerGenerationConfig
 from pharmvalidate.domain.ids import FrozenDomainModel
 from pharmvalidate.domain.molecules import MicrospeciesRecord, MoleculeRecord, StereoisomerRecord
 
-CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION = 1
+CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION = 2
 CONFORMER_BATCH_SEED_RULE_VERSION = "parent-seed-v1"
 RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
 
@@ -315,12 +315,38 @@ class ConformerManifestRow(FrozenDomainModel):
         return self
 
 
+class ConformerShardEvidence(FrozenDomainModel):
+    parent_uuid: UUID
+    sha256: str
+    record_count: int
+    conformer_id_digest: str
+    variant_digest: str
+
+    @field_validator("sha256", "conformer_id_digest", "variant_digest")
+    @classmethod
+    def _validate_non_empty_digest(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if len(normalized) != 64 or any(
+            character not in "0123456789abcdef" for character in normalized
+        ):
+            raise ValueError("Shard evidence digests must be lowercase SHA-256 hex strings.")
+        return normalized
+
+    @field_validator("record_count")
+    @classmethod
+    def _validate_record_count(cls, value: int) -> int:
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("record_count must be a positive integer.")
+        return value
+
+
 class ConformerBatchCheckpoint(FrozenDomainModel):
     schema_version: int = CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION
     seed_rule_version: str = CONFORMER_BATCH_SEED_RULE_VERSION
     input_sha256: str
     config_sha256: str
     completed_parent_uuids: tuple[UUID, ...] = ()
+    shard_evidence: Mapping[str, ConformerShardEvidence] = {}
 
     @field_validator("completed_parent_uuids", mode="before")
     @classmethod
@@ -331,12 +357,41 @@ class ConformerBatchCheckpoint(FrozenDomainModel):
             raise ValueError("completed_parent_uuids must be a sequence of UUIDs.")
         return tuple(cast(Sequence[UUID], value))
 
+    @field_validator("shard_evidence", mode="before")
+    @classmethod
+    def _freeze_shard_evidence(
+        cls,
+        value: object,
+    ) -> Mapping[str, ConformerShardEvidence]:
+        if not isinstance(value, Mapping):
+            raise ValueError("shard_evidence must be a mapping.")
+        normalized: dict[str, ConformerShardEvidence] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("shard_evidence keys must be parent UUID strings.")
+            normalized[key] = (
+                item
+                if isinstance(item, ConformerShardEvidence)
+                else ConformerShardEvidence.model_validate(item)
+            )
+        return cast(Mapping[str, ConformerShardEvidence], normalized)
+
     @model_validator(mode="after")
     def _validate_completed(self) -> ConformerBatchCheckpoint:
         if self.schema_version != CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION:
             raise ValueError("Unsupported checkpoint schema version.")
         if len(set(self.completed_parent_uuids)) != len(self.completed_parent_uuids):
             raise ValueError("completed_parent_uuids must be unique.")
+        if len(self.shard_evidence) != len(self.completed_parent_uuids):
+            raise ValueError("Every completed parent must have shard evidence.")
+        for parent_uuid in self.completed_parent_uuids:
+            evidence = self.shard_evidence.get(str(parent_uuid))
+            if evidence is None:
+                raise ValueError(f"Missing shard evidence for completed parent '{parent_uuid}'.")
+            if evidence.parent_uuid != parent_uuid:
+                raise ValueError(
+                    "Shard evidence parent_uuid must match the mapping key/completed parent."
+                )
         return self
 
 
@@ -380,6 +435,7 @@ __all__ = [
     "ConformerBatchIOError",
     "ConformerBatchParent",
     "ConformerBatchResult",
+    "ConformerShardEvidence",
     "ConformerBatchShardValidationError",
     "ConformerManifestRow",
     "ConformerVariantInput",

@@ -14,6 +14,7 @@ from pharmvalidate.jobs.models import (
     ConformerBatchConfig,
     ConformerBatchIOError,
     ConformerBatchParent,
+    ConformerShardEvidence,
 )
 
 
@@ -36,6 +37,7 @@ def build_conformer_batch_checkpoint(
     records: tuple[ConformerBatchParent, ...],
     config: ConformerBatchConfig,
     completed_parent_uuids: tuple,
+    shard_evidence: dict[str, ConformerShardEvidence] | None = None,
 ) -> ConformerBatchCheckpoint:
     return ConformerBatchCheckpoint(
         schema_version=CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION,
@@ -43,6 +45,7 @@ def build_conformer_batch_checkpoint(
         input_sha256=hash_conformer_batch_inputs(records),
         config_sha256=hash_conformer_batch_config(config),
         completed_parent_uuids=completed_parent_uuids,
+        shard_evidence=shard_evidence or {},
     )
 
 
@@ -60,6 +63,29 @@ def read_conformer_batch_checkpoint(path: Path) -> ConformerBatchCheckpoint:
             f"Checkpoint '{checkpoint_path}' is not valid JSON.",
             details={"path": str(checkpoint_path), "operation": "decode"},
         ) from exc
+
+    if not isinstance(payload, dict):
+        raise ConformerBatchIOError(
+            f"Checkpoint '{checkpoint_path}' must be a JSON object.",
+            details={"path": str(checkpoint_path), "operation": "validate"},
+        )
+
+    observed_schema = payload.get("schema_version")
+    if observed_schema != CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION:
+        raise ConformerBatchCheckpointMismatchError(
+            "Checkpoint schema version does not match the current resumable shard format.",
+            details={
+                "expected": CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION,
+                "observed": observed_schema,
+            },
+        )
+
+    completed_parent_uuids = payload.get("completed_parent_uuids")
+    if completed_parent_uuids and "shard_evidence" not in payload:
+        raise ConformerBatchCheckpointMismatchError(
+            "Checkpoint does not contain shard evidence required by the current resume policy.",
+            details={"path": str(checkpoint_path), "schema_version": observed_schema},
+        )
 
     try:
         return ConformerBatchCheckpoint.model_validate(payload)
@@ -85,6 +111,14 @@ def ensure_checkpoint_matches_inputs(
 ) -> None:
     expected_input_hash = hash_conformer_batch_inputs(records)
     expected_config_hash = hash_conformer_batch_config(config)
+    if checkpoint.schema_version != CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION:
+        raise ConformerBatchCheckpointMismatchError(
+            "Checkpoint schema version does not match the current resumable shard format.",
+            details={
+                "expected": CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION,
+                "observed": checkpoint.schema_version,
+            },
+        )
     if checkpoint.seed_rule_version != CONFORMER_BATCH_SEED_RULE_VERSION:
         raise ConformerBatchCheckpointMismatchError(
             "Checkpoint seed-rule version does not match the current batch implementation.",
@@ -102,6 +136,14 @@ def ensure_checkpoint_matches_inputs(
         raise ConformerBatchCheckpointMismatchError(
             "Checkpoint config hash does not match the current conformer settings.",
             details={"expected": expected_config_hash, "observed": checkpoint.config_sha256},
+        )
+    if len(checkpoint.shard_evidence) != len(checkpoint.completed_parent_uuids):
+        raise ConformerBatchCheckpointMismatchError(
+            "Checkpoint shard evidence is missing or incomplete for completed parents.",
+            details={
+                "completed_parent_count": len(checkpoint.completed_parent_uuids),
+                "shard_evidence_count": len(checkpoint.shard_evidence),
+            },
         )
 
 
