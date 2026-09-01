@@ -262,6 +262,42 @@ def test_explicit_unknown_marker_cannot_be_promoted_by_conclusive_state(
     assert [issue.source_row_number for issue in result.issues] == [2, 3]
 
 
+def test_unknown_marker_alias_whitespace_and_noncanonical_casing_remain_conservative(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "unknown-variants.csv"
+    source.write_text(
+        "ID,Score,Marker,State\n"
+        "ALIAS,,INCONCLUSIVE,no_hit\n"
+        "SPACES,,  unknown  ,no_hit\n"
+        "TITLE,,Unknown,no_hit\n"
+        "UPPER,,UNKNOWN,no_hit\n",
+        encoding="utf-8",
+    )
+    result = GenericCSVPharmacophoreAdapter(
+        mapping=ColumnMapping(
+            molecule_id="ID",
+            score="Score",
+            hit_status="Marker",
+            result_state="State",
+        ),
+        score_direction=ScoreDirection.HIGHER_IS_BETTER,
+        evidence_policy=HitEvidencePolicy(
+            aliases={"INCONCLUSIVE": HitStatus.UNKNOWN},
+            aliases_confirmed=True,
+        ),
+    ).read(source)
+
+    assert result.observations == ()
+    assert [issue.code.value for issue in result.issues] == [
+        "CONFLICTING_RESULT_EVIDENCE",
+        "CONFLICTING_RESULT_EVIDENCE",
+        "UNKNOWN_HIT_STATUS",
+        "UNKNOWN_HIT_STATUS",
+    ]
+    assert [issue.source_row_number for issue in result.issues] == [2, 3, 4, 5]
+
+
 def test_direction_can_be_fixed_or_mapped_but_is_never_inferred_or_transformed(
     tmp_path: Path,
 ) -> None:
