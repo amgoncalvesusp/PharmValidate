@@ -91,6 +91,29 @@ def _source_payload(payload: dict[str, object], source_id: str) -> dict[str, obj
     raise AssertionError(f"Unknown test oracle source {source_id!r}.")
 
 
+def _apply_snapshot_mutation(payload: dict[str, object], mutation: str) -> None:
+    if mutation in {"expected", "tolerance"}:
+        dataset = _dataset_payload(payload, "classification-threshold-v1")
+        field = "expected" if mutation == "expected" else "tolerances"
+        values = cast(dict[str, object], dataset[field])
+        values[MetricId.MCC.value] = 0.5 if mutation == "expected" else 1e-9
+        return
+    if mutation == "blocked_reason":
+        dataset = _dataset_payload(payload, "aac-blocked-v1")
+        blocked = cast(dict[str, object], dataset["blocked_metrics"])
+        blocked[MetricId.AAC.value] = "Changed but still nonblank AAC blocked reason."
+        return
+    if mutation == "auxiliary_expected":
+        dataset = _dataset_payload(payload, "ya-gh-cutoff-v1")
+        auxiliary = cast(dict[str, object], dataset["auxiliary_expected"])
+        auxiliary["recall_at_cutoff"] = 0.5
+        return
+    if mutation == "notes":
+        _dataset_payload(payload, "ranking-core-v1")["notes"] = ["Changed scientific note."]
+        return
+    raise AssertionError(f"Unknown snapshot mutation {mutation!r}.")
+
+
 def test_registry_has_stable_versioned_ids_and_complete_required_mapping() -> None:
     assert isinstance(METRIC_REGISTRY, MappingProxyType)
     assert set(METRIC_REGISTRY) == set(MetricId)
@@ -505,6 +528,42 @@ def test_frozen_catalog_digest_is_canonical_and_hardcoded() -> None:
         "19353f767ba1b82f058269e65ea63ca7fb81ceafd294648fad419691bc0e7561"
     )
     assert canonical_catalog_sha256(payload) == FROZEN_ORACLE_CATALOG_SHA256
+
+
+@pytest.mark.parametrize(
+    "mutation", ["expected", "tolerance", "blocked_reason", "auxiliary_expected", "notes"]
+)
+@pytest.mark.parametrize("validation_api", ["model_validate", "model_validate_json"])
+def test_all_catalog_validation_apis_reject_complete_snapshot_drift(
+    mutation: str,
+    validation_api: str,
+) -> None:
+    payload = _catalog_payload()
+    _apply_snapshot_mutation(payload, mutation)
+    with pytest.raises(ValidationError, match="frozen scientific snapshot"):
+        if validation_api == "model_validate":
+            MetricOracleCatalog.model_validate(payload)
+        else:
+            MetricOracleCatalog.model_validate_json(json.dumps(payload))
+
+
+def test_direct_catalog_validation_and_json_roundtrip_accept_frozen_snapshot() -> None:
+    payload = _catalog_payload()
+    catalog = MetricOracleCatalog.model_validate(payload)
+    assert MetricOracleCatalog.model_validate_json(json.dumps(payload)) == catalog
+    assert MetricOracleCatalog.model_validate_json(catalog.model_dump_json()) == catalog
+    reordered = dict(reversed(payload.items()))
+    crlf_json = json.dumps(reordered, indent=2).replace("\n", "\r\n")
+    assert MetricOracleCatalog.model_validate_json(crlf_json) == catalog
+
+
+def test_catalog_model_copy_cannot_bypass_coordinated_snapshot_validation() -> None:
+    catalog = MetricOracleCatalog.model_validate(_catalog_payload())
+    update_payload = catalog.model_dump(mode="json")
+    _apply_snapshot_mutation(update_payload, "expected")
+    _apply_snapshot_mutation(update_payload, "tolerance")
+    with pytest.raises(ValidationError, match="frozen scientific snapshot"):
+        catalog.model_copy(update={"datasets": update_payload["datasets"]})
 
 
 def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:

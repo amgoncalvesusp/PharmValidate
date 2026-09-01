@@ -192,7 +192,10 @@ def validate_catalog_contracts(catalog: MetricOracleCatalog) -> None:
         if dataset.source_ids != contract.source_ids or metrics != contract.metric_ids:
             raise ValueError(f"Oracle dataset {dataset.id!r} identity drifted from its contract.")
         if not _typed_equal(dataset.inputs, contract.inputs):
-            raise ValueError(f"Oracle dataset {dataset.id!r} inputs drifted from the snapshot.")
+            raise ValueError(
+                f"Oracle dataset {dataset.id!r} inputs drifted from the "
+                "frozen scientific snapshot."
+            )
 
 
 def _source_matches(source: object, contract: FrozenSourceContract) -> bool:
@@ -230,6 +233,16 @@ def canonical_catalog_sha256(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def validate_frozen_catalog_snapshot(payload: object) -> None:
+    """Reject any scientific content that differs from the committed v1 snapshot."""
+
+    if canonical_catalog_sha256(payload) != FROZEN_ORACLE_CATALOG_SHA256:
+        raise ValueError(
+            "Metric oracle catalog does not match the frozen scientific snapshot; "
+            "scientific changes require a schema/version and contract update."
+        )
+
+
 __all__ = [
     "FROZEN_DATASET_CONTRACTS",
     "FROZEN_DATASET_ORDER",
@@ -240,4 +253,5 @@ __all__ = [
     "FrozenSourceContract",
     "canonical_catalog_sha256",
     "validate_catalog_contracts",
+    "validate_frozen_catalog_snapshot",
 ]
