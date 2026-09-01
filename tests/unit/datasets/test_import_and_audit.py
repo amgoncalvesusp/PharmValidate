@@ -177,6 +177,23 @@ def test_xlsx_preview_ignores_blank_rows_and_preserves_physical_row_numbers(
         preview_dataset(source, max_rows=2, max_source_rows_scanned=2)
 
 
+def test_xlsx_preview_rejects_populated_cell_beyond_declared_header_width(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "extra_data_column.xlsx"
+    # Header validation discovers the worksheet's full used width before rows are sliced.
+    _write_xlsx(
+        source,
+        [
+            ["Molecule_ID", "Class", "Score"],
+            ["CMP-1", "active", 2.5, "UNDECLARED_VALUE"],
+        ],
+    )
+
+    with pytest.raises(DatasetImportError, match="blank header at column 4"):
+        preview_dataset(source)
+
+
 def test_header_only_xlsx_returns_empty_bounded_preview(tmp_path: Path) -> None:
     source = tmp_path / "header_only.xlsx"
     _write_xlsx(source, [["Molecule_ID", "Class", "Score"]])
