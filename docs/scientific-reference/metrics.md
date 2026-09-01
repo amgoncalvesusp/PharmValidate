@@ -16,7 +16,8 @@ independent oracle; an existing analysis is never silently recalculated.
   rates.
 
 Continuous scores are sorted best first using the explicitly imported score
-direction. Scores are never silently inverted. Exact-score ties use ascending
+direction, stored exactly as `higher_is_better` or `lower_is_better`. Scores
+are never silently inverted. Exact-score ties use ascending
 stable parent-molecule ID; completed no-hits sort after finite valid scores and
 then by the same ID. These deterministic ordering rules are frozen here and
 implemented by Task 15. They avoid hidden row-order dependence, although a
@@ -110,7 +111,10 @@ coerced zero.
 
 | Canonical name | Stable ID | Formula | Range |
 |---|---|---|---|
-| Confusion matrix counts | `pharmvalidate.metric.confusion_counts.v1` | Counts of `TP`, `TN`, `FP`, `FN` | non-negative integers |
+| True positives | `pharmvalidate.metric.true_positives.v1` | `TP=count(y=1 and p=1)` | non-negative integer |
+| True negatives | `pharmvalidate.metric.true_negatives.v1` | `TN=count(y=0 and p=0)` | non-negative integer |
+| False positives | `pharmvalidate.metric.false_positives.v1` | `FP=count(y=0 and p=1)` | non-negative integer |
+| False negatives | `pharmvalidate.metric.false_negatives.v1` | `FN=count(y=1 and p=0)` | non-negative integer |
 | Sensitivity / recall | `pharmvalidate.metric.sensitivity.v1` | `TP/(TP+FN)` | `[0,1]` |
 | Specificity | `pharmvalidate.metric.specificity.v1` | `TN/(TN+FP)` | `[0,1]` |
 | Precision / positive predictive value | `pharmvalidate.metric.precision.v1` | `TP/(TP+FP)` | `[0,1]` |
@@ -121,9 +125,11 @@ coerced zero.
 | Matthews correlation coefficient | `pharmvalidate.metric.mcc.v1` | `(TP*TN-FP*FN)/sqrt((TP+FP)*(TP+FN)*(TN+FP)*(TN+FN))` | `[-1,1]` |
 | Youden J statistic | `pharmvalidate.metric.youden_j.v1` | `Sensitivity+Specificity-1` | `[-1,1]` |
 
-The aliases `TP`, `TN`, `FP`, and `FN` point to the collective count entry;
-`Recall` points to Sensitivity; `PPV` points to Precision; and `NPV`, `F1`,
-`MCC`, and `Youden J` retain their standard expansions.
+The aliases `TP`, `TN`, `FP`, and `FN` have four distinct versioned metric
+identifiers. `y` is the experimental binary class and `p` the predicted binary
+class at the explicit threshold. `Recall` points to Sensitivity; `PPV` points
+to Precision; and `NPV`, `F1`, `MCC`, and `Youden J` retain their standard
+expansions.
 
 ## Early recognition and pharmacophore hit-list metrics
 

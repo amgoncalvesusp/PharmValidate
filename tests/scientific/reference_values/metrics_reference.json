@@ -45,7 +45,7 @@
       "inputs": {
         "y_true": [0, 0, 1, 1],
         "scores": [0.1, 0.4, 0.35, 0.8],
-        "higher_is_better": 1
+        "score_direction": "higher_is_better"
       },
       "expected": {
         "pharmvalidate.metric.roc_curve.v1": {
@@ -87,10 +87,13 @@
         "y_true": [0, 0, 1, 1],
         "scores": [0.1, 0.4, 0.35, 0.8],
         "threshold": 0.5,
-        "higher_is_better": 1
+        "score_direction": "higher_is_better"
       },
       "expected": {
-        "pharmvalidate.metric.confusion_counts.v1": {"tp": 1, "tn": 2, "fp": 0, "fn": 1},
+        "pharmvalidate.metric.true_positives.v1": 1,
+        "pharmvalidate.metric.true_negatives.v1": 2,
+        "pharmvalidate.metric.false_positives.v1": 0,
+        "pharmvalidate.metric.false_negatives.v1": 1,
         "pharmvalidate.metric.sensitivity.v1": 0.5,
         "pharmvalidate.metric.specificity.v1": 1.0,
         "pharmvalidate.metric.precision.v1": 1.0,
@@ -98,11 +101,14 @@
         "pharmvalidate.metric.accuracy.v1": 0.75,
         "pharmvalidate.metric.balanced_accuracy.v1": 0.75,
         "pharmvalidate.metric.f1.v1": 0.6666666666666666,
-        "pharmvalidate.metric.mcc.v1": 0.8164965809277261,
+        "pharmvalidate.metric.mcc.v1": 0.5773502691896258,
         "pharmvalidate.metric.youden_j.v1": 0.5
       },
       "tolerances": {
-        "pharmvalidate.metric.confusion_counts.v1": 0.0,
+        "pharmvalidate.metric.true_positives.v1": 0.0,
+        "pharmvalidate.metric.true_negatives.v1": 0.0,
+        "pharmvalidate.metric.false_positives.v1": 0.0,
+        "pharmvalidate.metric.false_negatives.v1": 0.0,
         "pharmvalidate.metric.sensitivity.v1": 1e-12,
         "pharmvalidate.metric.specificity.v1": 1e-12,
         "pharmvalidate.metric.precision.v1": 1e-12,

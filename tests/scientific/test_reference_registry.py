@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 from types import MappingProxyType
+from typing import cast
 from urllib.parse import urlparse
 
 import pytest
@@ -62,11 +63,31 @@ def _catalog_payload() -> dict[str, object]:
     return json.loads(REFERENCE_PATH.read_text(encoding="utf-8"))
 
 
+def _dataset_inputs(payload: dict[str, object], dataset_id: str) -> dict[str, object]:
+    datasets = payload.get("datasets")
+    assert isinstance(datasets, list)
+    for item in datasets:
+        assert isinstance(item, dict)
+        if item.get("id") == dataset_id:
+            inputs = item.get("inputs")
+            assert isinstance(inputs, dict)
+            return cast(dict[str, object], inputs)
+    raise AssertionError(f"Unknown test oracle dataset {dataset_id!r}.")
+
+
 def test_registry_has_stable_versioned_ids_and_complete_required_mapping() -> None:
     assert isinstance(METRIC_REGISTRY, MappingProxyType)
     assert set(METRIC_REGISTRY) == set(MetricId)
     assert set(REQUIRED_METRIC_COVERAGE) == REQUIRED_TERMS
     assert set(REQUIRED_METRIC_COVERAGE.values()) == set(MetricId)
+    count_ids = tuple(REQUIRED_METRIC_COVERAGE[name] for name in ("TP", "TN", "FP", "FN"))
+    assert count_ids == (
+        MetricId.TRUE_POSITIVES,
+        MetricId.TRUE_NEGATIVES,
+        MetricId.FALSE_POSITIVES,
+        MetricId.FALSE_NEGATIVES,
+    )
+    assert len(set(count_ids)) == 4
     assert tuple(item.id for item in list_metrics()) == tuple(MetricId)
 
     for metric_id, entry in METRIC_REGISTRY.items():
@@ -179,6 +200,16 @@ def test_oracle_values_freeze_independent_expected_results() -> None:
     assert ranking.expected[MetricId.PR_AUC_TRAPEZOIDAL] == pytest.approx(19 / 24)
     assert ranking.expected[MetricId.ROC_AUC] == pytest.approx(0.75)
 
+    classification = datasets["classification-threshold-v1"]
+    assert classification.inputs["score_direction"] == "higher_is_better"
+    assert classification.expected[MetricId.TRUE_POSITIVES] == 1
+    assert classification.expected[MetricId.TRUE_NEGATIVES] == 2
+    assert classification.expected[MetricId.FALSE_POSITIVES] == 0
+    assert classification.expected[MetricId.FALSE_NEGATIVES] == 1
+    expected_mcc = 2 / math.sqrt((1 + 0) * (1 + 1) * (2 + 0) * (2 + 1))
+    assert expected_mcc == pytest.approx(1 / math.sqrt(3))
+    assert classification.expected[MetricId.MCC] == pytest.approx(expected_mcc, abs=1e-15)
+
     early = datasets["ya-gh-cutoff-v1"]
     assert early.auxiliary_expected["recall_at_cutoff"] == pytest.approx(2 / 3)
     assert early.auxiliary_expected["ef_at_cutoff"] == pytest.approx(10 / 3)
@@ -279,6 +310,65 @@ def test_oracle_schema_rejects_drift_nonfinite_and_coercive_values(tmp_path: Pat
     hostile.write_text('{"schema_version":"1.0.0","sources":[],"datasets":[NaN]}')
     with pytest.raises(ValueError, match="non-standard JSON constant"):
         load_oracle_catalog(hostile)
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "field", "invalid_value"),
+    [
+        ("ranking-core-v1", "score_direction", 2),
+        ("ranking-core-v1", "score_direction", "descending"),
+        ("ranking-core-v1", "y_true", [1, 1, 1, 1]),
+        ("ranking-core-v1", "y_true", [0, 1, 2, 1]),
+        ("classification-threshold-v1", "scores", [0.1, 0.4]),
+        ("classification-threshold-v1", "threshold", float("inf")),
+        ("classification-threshold-v1", "threshold", True),
+        ("bedroc-alpha20-v1", "alpha", 0),
+        ("bedroc-alpha20-v1", "alpha", -5),
+        ("bedroc-alpha20-v1", "active_ranks", [1, 11]),
+        ("bedroc-alpha20-v1", "A", 3),
+        ("ef-fractions-v1", "D", 0),
+        ("ef-fractions-v1", "active_ranks", [1, 2, 2, 10, 50]),
+        ("ef-fractions-v1", "A", True),
+        ("ya-gh-cutoff-v1", "Ht", 0),
+        ("ya-gh-cutoff-v1", "Ha", 4),
+        ("ya-gh-cutoff-v1", "active_ranks", [1, 2, 12]),
+        ("aac-blocked-v1", "unexpected", 1),
+    ],
+)
+def test_oracle_schema_rejects_semantically_invalid_inputs(
+    dataset_id: str,
+    field: str,
+    invalid_value: object,
+) -> None:
+    payload = _catalog_payload()
+    _dataset_inputs(payload, dataset_id)[field] = invalid_value
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "missing_key"),
+    [
+        ("ranking-core-v1", "score_direction"),
+        ("classification-threshold-v1", "threshold"),
+        ("bedroc-alpha20-v1", "alpha"),
+        ("ef-fractions-v1", "active_ranks"),
+        ("ya-gh-cutoff-v1", "Ha"),
+    ],
+)
+def test_oracle_schema_rejects_missing_or_unexpected_input_keys(
+    dataset_id: str,
+    missing_key: str,
+) -> None:
+    payload = _catalog_payload()
+    del _dataset_inputs(payload, dataset_id)[missing_key]
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
+
+    payload = _catalog_payload()
+    _dataset_inputs(payload, dataset_id)["unexpected"] = 1
+    with pytest.raises(ValidationError):
+        MetricOracleCatalog.model_validate(payload)
 
 
 def test_docs_are_synchronized_with_registry_and_frozen_decisions() -> None:

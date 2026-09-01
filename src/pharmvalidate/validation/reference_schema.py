@@ -25,7 +25,10 @@ class MetricId(str, Enum):
     PR_CURVE = "pharmvalidate.metric.pr_curve.v1"
     AVERAGE_PRECISION = "pharmvalidate.metric.average_precision.v1"
     PR_AUC_TRAPEZOIDAL = "pharmvalidate.metric.pr_auc_trapezoidal.v1"
-    CONFUSION_COUNTS = "pharmvalidate.metric.confusion_counts.v1"
+    TRUE_POSITIVES = "pharmvalidate.metric.true_positives.v1"
+    TRUE_NEGATIVES = "pharmvalidate.metric.true_negatives.v1"
+    FALSE_POSITIVES = "pharmvalidate.metric.false_positives.v1"
+    FALSE_NEGATIVES = "pharmvalidate.metric.false_negatives.v1"
     SENSITIVITY = "pharmvalidate.metric.sensitivity.v1"
     SPECIFICITY = "pharmvalidate.metric.specificity.v1"
     PRECISION = "pharmvalidate.metric.precision.v1"
@@ -328,7 +331,10 @@ class OracleDataset(FrozenRegistryModel):
     @field_validator("inputs", "auxiliary_expected", mode="before")
     @classmethod
     def _numeric_mapping(cls, value: object, info: ValidationInfo) -> Mapping[str, object]:
-        return _freeze_numeric_mapping(value, field_name=info.field_name or "numeric field")
+        field_name = info.field_name or "oracle field"
+        if field_name == "inputs":
+            return _freeze_input_mapping(value)
+        return _freeze_numeric_mapping(value, field_name=field_name)
 
     @field_validator("inputs", "auxiliary_expected", mode="after")
     @classmethod
@@ -337,7 +343,10 @@ class OracleDataset(FrozenRegistryModel):
         value: Mapping[str, object],
         info: ValidationInfo,
     ) -> Mapping[str, object]:
-        return _freeze_numeric_mapping(value, field_name=info.field_name or "numeric field")
+        field_name = info.field_name or "oracle field"
+        if field_name == "inputs":
+            return _freeze_input_mapping(value)
+        return _freeze_numeric_mapping(value, field_name=field_name)
 
     @field_validator("expected", mode="before")
     @classmethod
@@ -384,6 +393,7 @@ class OracleDataset(FrozenRegistryModel):
             raise ValueError("A metric cannot be both expected and blocked.")
         if not self.expected and not self.blocked_metrics:
             raise ValueError("An oracle dataset must cover at least one metric.")
+        _validate_oracle_inputs(self)
         return self
 
     @field_serializer("inputs", "auxiliary_expected")
@@ -458,6 +468,185 @@ def _json_ready(value: object, *, deep: bool) -> object:
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         return [_json_ready(item, deep=deep) for item in value]
     return deepcopy(value) if deep else value
+
+
+_RANKING_ORACLE_METRICS = frozenset(
+    {
+        MetricId.ROC_CURVE,
+        MetricId.ROC_AUC,
+        MetricId.ROC_AUC_CI95,
+        MetricId.PR_CURVE,
+        MetricId.AVERAGE_PRECISION,
+        MetricId.PR_AUC_TRAPEZOIDAL,
+    }
+)
+_CLASSIFICATION_ORACLE_METRICS = frozenset(
+    {
+        MetricId.TRUE_POSITIVES,
+        MetricId.TRUE_NEGATIVES,
+        MetricId.FALSE_POSITIVES,
+        MetricId.FALSE_NEGATIVES,
+        MetricId.SENSITIVITY,
+        MetricId.SPECIFICITY,
+        MetricId.PRECISION,
+        MetricId.NPV,
+        MetricId.ACCURACY,
+        MetricId.BALANCED_ACCURACY,
+        MetricId.F1,
+        MetricId.MCC,
+        MetricId.YOUDEN_J,
+    }
+)
+_EF_ORACLE_METRICS = frozenset(
+    {
+        MetricId.EF_1_PERCENT,
+        MetricId.EF_2_PERCENT,
+        MetricId.EF_5_PERCENT,
+        MetricId.EF_10_PERCENT,
+    }
+)
+
+
+def _validate_oracle_inputs(dataset: OracleDataset) -> None:
+    metrics = frozenset((*dataset.expected, *dataset.blocked_metrics))
+    if metrics == _RANKING_ORACLE_METRICS:
+        _validate_binary_scores(dataset.inputs, require_both_classes=True, threshold=False)
+    elif metrics == _CLASSIFICATION_ORACLE_METRICS:
+        _validate_binary_scores(dataset.inputs, require_both_classes=False, threshold=True)
+    elif metrics == _EF_ORACLE_METRICS:
+        _validate_rank_inputs(dataset.inputs, extra_keys=())
+    elif metrics == {MetricId.BEDROC}:
+        _validate_rank_inputs(dataset.inputs, extra_keys=("alpha",))
+        if _real_input(dataset.inputs, "alpha") <= 0:
+            raise ValueError("BEDROC oracle alpha must be greater than zero.")
+    elif metrics == {MetricId.YIELD_OF_ACTIVES, MetricId.GH_SCORE}:
+        database_size, active_count, ranks = _validate_rank_inputs(
+            dataset.inputs,
+            extra_keys=("Ht", "Ha"),
+        )
+        hit_total = _positive_int_input(dataset.inputs, "Ht")
+        hit_actives = _nonnegative_int_input(dataset.inputs, "Ha")
+        if hit_total > database_size or hit_actives > min(active_count, hit_total):
+            raise ValueError("YA/GH oracle hit-list counts are inconsistent.")
+        if hit_actives != sum(rank <= hit_total for rank in ranks):
+            raise ValueError("YA/GH Ha must match active ranks within Ht.")
+    elif metrics == {MetricId.AAC}:
+        _require_input_keys(dataset.inputs, set())
+    else:
+        raise ValueError("Unsupported metric-family combination in oracle dataset.")
+
+
+def _validate_binary_scores(
+    inputs: Mapping[str, object],
+    *,
+    require_both_classes: bool,
+    threshold: bool,
+) -> None:
+    keys = {"y_true", "scores", "score_direction"}
+    if threshold:
+        keys.add("threshold")
+    _require_input_keys(inputs, keys)
+    labels = _integer_sequence(inputs, "y_true")
+    scores = _real_sequence(inputs, "scores")
+    if not labels or len(labels) != len(scores) or any(label not in {0, 1} for label in labels):
+        raise ValueError("Ranking oracle labels must be binary and align with scores.")
+    if require_both_classes and set(labels) != {0, 1}:
+        raise ValueError("ROC oracle data require both experimental classes.")
+    if inputs["score_direction"] not in {"higher_is_better", "lower_is_better"}:
+        raise ValueError("Oracle score_direction must use a canonical exact value.")
+    if threshold:
+        _real_input(inputs, "threshold")
+
+
+def _validate_rank_inputs(
+    inputs: Mapping[str, object],
+    *,
+    extra_keys: tuple[str, ...],
+) -> tuple[int, int, tuple[int, ...]]:
+    _require_input_keys(inputs, {"D", "A", "active_ranks", *extra_keys})
+    database_size = _positive_int_input(inputs, "D")
+    active_count = _positive_int_input(inputs, "A")
+    ranks = _integer_sequence(inputs, "active_ranks")
+    if active_count > database_size or len(ranks) != active_count:
+        raise ValueError("Oracle active count must match ranks and not exceed D.")
+    if tuple(sorted(set(ranks))) != ranks or any(
+        rank < 1 or rank > database_size for rank in ranks
+    ):
+        raise ValueError("Oracle active ranks must be unique, increasing, and inside [1,D].")
+    return database_size, active_count, ranks
+
+
+def _require_input_keys(inputs: Mapping[str, object], expected: set[str]) -> None:
+    if set(inputs) != expected:
+        raise ValueError("Oracle input keys do not match the frozen metric-family schema.")
+
+
+def _integer_sequence(inputs: Mapping[str, object], key: str) -> tuple[int, ...]:
+    value = inputs.get(key)
+    if not isinstance(value, tuple) or any(
+        isinstance(item, bool) or not isinstance(item, int) for item in value
+    ):
+        raise ValueError(f"Oracle input {key} must be an integer array.")
+    return value
+
+
+def _real_sequence(inputs: Mapping[str, object], key: str) -> tuple[float | int, ...]:
+    value = inputs.get(key)
+    if not isinstance(value, tuple) or any(
+        isinstance(item, bool) or not isinstance(item, int | float) for item in value
+    ):
+        raise ValueError(f"Oracle input {key} must be a finite numeric array.")
+    return value
+
+
+def _real_input(inputs: Mapping[str, object], key: str) -> float | int:
+    value = inputs.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"Oracle input {key} must be a finite real number.")
+    return value
+
+
+def _positive_int_input(inputs: Mapping[str, object], key: str) -> int:
+    value = _nonnegative_int_input(inputs, key)
+    if value == 0:
+        raise ValueError(f"Oracle input {key} must be positive.")
+    return value
+
+
+def _nonnegative_int_input(inputs: Mapping[str, object], key: str) -> int:
+    value = inputs.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"Oracle input {key} must be a non-negative integer.")
+    return value
+
+
+def _freeze_input(value: object) -> object:
+    if isinstance(value, str):
+        return _required_text(value, field_name="oracle input string")
+    if isinstance(value, bool) or value is None:
+        raise ValueError("inputs may contain only strings or finite numeric JSON trees.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("inputs may contain only finite numbers.")
+        return value
+    if isinstance(value, Mapping):
+        return _freeze_input_mapping(value)
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return tuple(_freeze_input(item) for item in value)
+    raise ValueError("inputs may contain only strings or finite numeric JSON trees.")
+
+
+def _freeze_input_mapping(value: object) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError("inputs must be a mapping.")
+    normalized: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("inputs keys must be nonblank strings.")
+        normalized[key] = _freeze_input(item)
+    return MappingProxyType(dict(sorted(normalized.items())))
 
 
 def _freeze_numeric(value: object, *, field_name: str) -> object:

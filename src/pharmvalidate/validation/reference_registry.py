@@ -251,22 +251,10 @@ def _classification_metrics(
     higher = MetricDirection.HIGHER_IS_BETTER
     oracle = "classification-threshold-v1"
     return (
-        _metric(
-            MetricId.CONFUSION_COUNTS,
-            "Confusion matrix counts",
-            (
-                "TP = count(y=1,p=1); TN = count(y=0,p=0); "
-                "FP = count(y=0,p=1); FN = count(y=1,p=0)"
-            ),
-            count_symbols,
-            classification,
-            MetricDirection.NOT_APPLICABLE,
-            _range(0, None, "Non-negative integer counts."),
-            oracle,
-            aliases=("TP", "TN", "FP", "FN"),
-            tolerance=0.0,
-            edge_cases=("Predictions from scores require a threshold and explicit direction.",),
-        ),
+        _count_metric(MetricId.TRUE_POSITIVES, "True positives", "TP", "y=1 and p=1"),
+        _count_metric(MetricId.TRUE_NEGATIVES, "True negatives", "TN", "y=0 and p=0"),
+        _count_metric(MetricId.FALSE_POSITIVES, "False positives", "FP", "y=0 and p=1"),
+        _count_metric(MetricId.FALSE_NEGATIVES, "False negatives", "FN", "y=1 and p=0"),
         _metric(
             MetricId.SENSITIVITY,
             "Sensitivity / recall",
@@ -368,6 +356,31 @@ def _classification_metrics(
             oracle,
             aliases=("Youden J",),
         ),
+    )
+
+
+def _count_metric(
+    metric_id: MetricId,
+    name: str,
+    symbol: str,
+    condition: str,
+) -> MetricDefinition:
+    return _metric(
+        metric_id,
+        name,
+        f"{symbol} = count({condition})",
+        {
+            symbol: name.casefold(),
+            "y": "experimental binary class",
+            "p": "predicted binary class at the explicit threshold",
+        },
+        MetricInputType.BINARY_CLASSIFICATION,
+        MetricDirection.NOT_APPLICABLE,
+        _range(0, None, "Non-negative integer count."),
+        "classification-threshold-v1",
+        aliases=(symbol,),
+        tolerance=0.0,
+        edge_cases=("Predictions from scores require a threshold and explicit direction.",),
     )
 
 
@@ -510,10 +523,10 @@ REQUIRED_METRIC_COVERAGE: Mapping[str, MetricId] = MappingProxyType(
         "PR curve": MetricId.PR_CURVE,
         "Average Precision": MetricId.AVERAGE_PRECISION,
         "PR-AUC": MetricId.PR_AUC_TRAPEZOIDAL,
-        "TP": MetricId.CONFUSION_COUNTS,
-        "TN": MetricId.CONFUSION_COUNTS,
-        "FP": MetricId.CONFUSION_COUNTS,
-        "FN": MetricId.CONFUSION_COUNTS,
+        "TP": MetricId.TRUE_POSITIVES,
+        "TN": MetricId.TRUE_NEGATIVES,
+        "FP": MetricId.FALSE_POSITIVES,
+        "FN": MetricId.FALSE_NEGATIVES,
         "Sensitivity": MetricId.SENSITIVITY,
         "Recall": MetricId.SENSITIVITY,
         "Specificity": MetricId.SPECIFICITY,
