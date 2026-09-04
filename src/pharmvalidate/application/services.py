@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pharmvalidate.datasets import ActiveSelectionResult, DecoyAuditResult, DecoySelectionResult
+from pharmvalidate.domain import DatasetAuditResult, PharmacophoreImportResult
 from pharmvalidate.jobs.cancellation import CancellationToken
 from pharmvalidate.jobs.manager import JobManager
 from pharmvalidate.jobs.models import DispatchMode, JobSnapshot
@@ -39,10 +41,66 @@ from .commands import (
     run_roc_analysis_command,
     run_workflow_module,
 )
+from .data_quality import (
+    ActiveSelectionPresentation,
+    DataQualityGateCommand,
+    DataQualityGateSnapshot,
+    DataQualityWarningReviewCommand,
+    DatasetAuditPresentation,
+    DecoyAuditPresentation,
+    GenericPharmacophoreImportCommand,
+    PharmacophoreImportPresentation,
+    build_data_quality_gate,
+    present_active_selection,
+    present_dataset_audit,
+    present_decoy_audit,
+    present_pharmacophore_import,
+    review_data_quality_warnings,
+    run_generic_pharmacophore_import,
+)
 from .molecular import MolecularWorkflowService, run_conformer_job_command
 
 
 class WorkflowService(MolecularWorkflowService):
+    def present_dataset_audit(self, result: DatasetAuditResult) -> DatasetAuditPresentation:
+        return present_dataset_audit(result)
+
+    def present_active_selection(
+        self, result: ActiveSelectionResult
+    ) -> ActiveSelectionPresentation:
+        return present_active_selection(result)
+
+    def present_decoy_audit(
+        self,
+        result: DecoyAuditResult,
+        selection: DecoySelectionResult | None = None,
+    ) -> DecoyAuditPresentation:
+        return present_decoy_audit(result, selection)
+
+    def present_pharmacophore_import(
+        self,
+        result: PharmacophoreImportResult,
+    ) -> PharmacophoreImportPresentation:
+        return present_pharmacophore_import(result)
+
+    def build_data_quality_gate(
+        self,
+        command: DataQualityGateCommand,
+    ) -> DataQualityGateSnapshot:
+        return build_data_quality_gate(command)
+
+    def review_data_quality_warnings(
+        self,
+        command: DataQualityWarningReviewCommand,
+    ) -> DataQualityGateSnapshot:
+        return review_data_quality_warnings(command)
+
+    def import_generic_pharmacophore(
+        self,
+        command: GenericPharmacophoreImportCommand,
+    ) -> PharmacophoreImportOutcome:
+        return run_generic_pharmacophore_import(command)
+
     def build_plan(self, command: BuildWorkflowCommand) -> BuildWorkflowResult:
         return run_build_workflow(command)
 
