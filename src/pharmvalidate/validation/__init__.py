@@ -12,11 +12,34 @@ from .collapse import (
 
 if TYPE_CHECKING:
     from .bedroc import BedrocResult, calculate_bedroc
+    from .bootstrap import (
+        BootstrapInputError,
+        BootstrapMetric,
+        BootstrapMetricsResult,
+        BootstrapMetricSummary,
+        bootstrap_metrics,
+    )
     from .classification import (
         ClassificationInputError,
         classification_from_predictions,
         classify_at_threshold,
         classify_by_hit_status,
+    )
+    from .comparison import (
+        ModelComparisonAlignmentError,
+        ModelComparisonResult,
+        ModelPerformanceRow,
+        PairwiseModelComparison,
+        compare_models,
+    )
+    from .delong import (
+        DeLongAlignmentError,
+        DeLongDegenerateError,
+        DeLongInputError,
+        DeLongPairwiseResult,
+        DeLongRocAucCiResult,
+        auc_confidence_interval,
+        paired_delong_test,
     )
     from .enrichment import (
         DEFAULT_ENRICHMENT_FRACTIONS,
@@ -34,6 +57,7 @@ if TYPE_CHECKING:
         get_aac_status,
     )
     from .pr import PrPoint, PrResult, PrThresholdKind, run_pr_analysis
+    from .robustness import RobustnessResult, run_robustness_analysis
     from .roc import InsufficientRankingDataError, run_roc_analysis
     from .thresholds import ThresholdSelectionError, select_threshold
 from .reference_registry import (
@@ -67,6 +91,17 @@ def __getattr__(name: str) -> object:
         return getattr(bedroc, name)
 
     if name in {
+        "BootstrapInputError",
+        "BootstrapMetric",
+        "BootstrapMetricSummary",
+        "BootstrapMetricsResult",
+        "bootstrap_metrics",
+    }:
+        from . import bootstrap
+
+        return getattr(bootstrap, name)
+
+    if name in {
         "ClassificationInputError",
         "classification_from_predictions",
         "classify_at_threshold",
@@ -75,6 +110,28 @@ def __getattr__(name: str) -> object:
         from . import classification
 
         return getattr(classification, name)
+    if name in {
+        "ModelComparisonAlignmentError",
+        "ModelComparisonResult",
+        "ModelPerformanceRow",
+        "PairwiseModelComparison",
+        "compare_models",
+    }:
+        from . import comparison
+
+        return getattr(comparison, name)
+    if name in {
+        "DeLongAlignmentError",
+        "DeLongDegenerateError",
+        "DeLongInputError",
+        "DeLongPairwiseResult",
+        "DeLongRocAucCiResult",
+        "auc_confidence_interval",
+        "paired_delong_test",
+    }:
+        from . import delong
+
+        return getattr(delong, name)
     if name in {
         "DEFAULT_ENRICHMENT_FRACTIONS",
         "EnrichmentEntry",
@@ -100,6 +157,10 @@ def __getattr__(name: str) -> object:
         from . import pr
 
         return getattr(pr, name)
+    if name in {"RobustnessResult", "run_robustness_analysis"}:
+        from . import robustness
+
+        return getattr(robustness, name)
     if name in {"InsufficientRankingDataError", "run_roc_analysis"}:
         from . import roc
 
@@ -115,8 +176,17 @@ __all__ = [
     "AggregationPolicy",
     "AggregationUnit",
     "BedrocResult",
+    "BootstrapInputError",
+    "BootstrapMetric",
+    "BootstrapMetricSummary",
+    "BootstrapMetricsResult",
     "ClassificationInputError",
     "DEFAULT_ENRICHMENT_FRACTIONS",
+    "DeLongAlignmentError",
+    "DeLongDegenerateError",
+    "DeLongInputError",
+    "DeLongPairwiseResult",
+    "DeLongRocAucCiResult",
     "EnrichmentEntry",
     "EnrichmentInputError",
     "EnrichmentResult",
@@ -133,24 +203,33 @@ __all__ = [
     "MetricUnavailableError",
     "MetricOracleCatalog",
     "MetricReference",
+    "ModelComparisonAlignmentError",
+    "ModelComparisonResult",
+    "ModelPerformanceRow",
     "NumericRange",
     "OracleDataset",
     "OracleSource",
     "OracleSourceKind",
+    "PairwiseModelComparison",
     "PharmacophoreMetricResult",
     "PrPoint",
     "PrResult",
     "PrThresholdKind",
     "ReferenceKind",
+    "RobustnessResult",
     "InsufficientRankingDataError",
+    "auc_confidence_interval",
+    "bootstrap_metrics",
     "calculate_input_evidence_sha256",
     "collapse_to_parent",
     "classification_from_predictions",
     "classify_at_threshold",
     "classify_by_hit_status",
+    "compare_models",
     "list_metrics",
     "load_oracle_catalog",
     "lookup_metric",
+    "paired_delong_test",
     "run_roc_analysis",
     "select_threshold",
     "ThresholdSelectionError",
@@ -162,4 +241,5 @@ __all__ = [
     "calculate_pharmacophore_metrics",
     "get_aac_status",
     "run_pr_analysis",
+    "run_robustness_analysis",
 ]
