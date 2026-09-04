@@ -421,6 +421,64 @@ def test_confirmed_submit_builds_canonical_command_and_prevents_parallel_resubmi
     assert len(job_service.submitted) == 1
 
 
+def test_lazy_owned_job_service_rebuilds_when_worker_policy_changes(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pharmvalidate.application import services as services_module
+
+    created: list[_OwnedJobServiceFake] = []
+
+    def _factory(*, max_workers):
+        service = _OwnedJobServiceFake(max_workers=max_workers, serial=len(created) + 1)
+        created.append(service)
+        return service
+
+    monkeypatch.setattr(services_module, "ConformerJobService", _factory)
+    widget = ConformerGenerationModule(
+        application_service=_ConformerApplicationFake(),
+        large_job_threshold=1_000_000,
+    )
+    widget.set_batch_context(
+        records=(_batch_parent(),),
+        project_root=str(tmp_path),
+        output_locator="artifacts/conformers",
+        checkpoint_locator="checkpoints/conformers.json",
+        run_id="run-001",
+    )
+
+    assert widget.submit() == "job-1"
+    assert widget.cancel() is not None
+    _spin(widget, "conformerWorkers").setValue(4)
+    assert widget.submit() == "job-2"
+
+    assert [item.max_workers for item in created] == ["auto", 4]
+    assert created[0].shutdown_wait is False
+    _dispose(widget, qapp)
+
+
+def test_new_job_clears_previous_progress_partials_and_qc(
+    conformer_widget: tuple[ConformerGenerationModule, _JobServiceFake],
+) -> None:
+    widget, job_service = conformer_widget
+    widget.submit()
+    job_service.snapshot = _snapshot("job-001", JobStatus.RUNNING, completed=1, total=2)
+    widget.refresh_status()
+    widget.set_qc_records((_qc_record("conf-1", -1.5),), job_id="job-001")
+    widget.cancel()
+
+    assert widget.resume() == "job-002"
+
+    assert _label(widget, "conformerProgressMessage").text() == ""
+    assert _label(widget, "conformerPartialResults").text() == ""
+    assert _label(widget, "conformerQcPosition").text() == "0 / 0"
+    preview = widget.findChild(QPlainTextEdit, "conformerQcPreview")
+    table = widget.findChild(QTableWidget, "conformerQcMetadata")
+    assert preview is not None and preview.toPlainText() == ""
+    assert table is not None and table.item(0, 1) is None
+
+
 def test_cancel_status_and_resume_use_job_manager_checkpoint_protocol(
     conformer_widget: tuple[ConformerGenerationModule, _JobServiceFake],
 ) -> None:
@@ -511,6 +569,25 @@ def _qc_record(conformer_id: str, energy: float) -> ConformerQcRecord:
         preview_kind="3d_coordinates",
         preview_text="3D coordinate summary: 3 atoms; bounding box 2.1 × 1.4 × 0.8 Å",
     )
+
+
+class _OwnedJobServiceFake(_JobServiceFake):
+    def __init__(self, *, max_workers: int | str, serial: int) -> None:
+        super().__init__()
+        self.max_workers = max_workers
+        self.serial = serial
+        self.shutdown_wait: bool | None = None
+
+    def submit(self, command: ConformerBatchCommand) -> str:
+        self.submitted.append(command)
+        return f"job-{self.serial}"
+
+    def cancel(self, job_id: str) -> JobSnapshot:
+        self.cancelled.append(job_id)
+        return _snapshot(job_id, JobStatus.CANCELLED, completed=0, total=1)
+
+    def shutdown(self, *, wait: bool) -> None:
+        self.shutdown_wait = wait
 
 
 def _assert_molecular_metadata(widget: MolecularConversionModule) -> None:

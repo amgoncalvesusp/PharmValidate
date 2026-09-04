@@ -69,6 +69,7 @@ class ConformerGenerationModule(QWidget):
         self._application = application_service
         self._job_service = job_service
         self._owns_job_service = False
+        self._job_worker_policy: int | str | None = None
         self._confirmation = confirmation_callback
         self._large_job_threshold = large_job_threshold
         self._batch_context: dict[str, Any] | None = None
@@ -174,7 +175,12 @@ class ConformerGenerationModule(QWidget):
         except Exception as error:
             self._reject(error, "The conformer job could not be submitted.")
             return None
-        self._track_job(job_id, command, "Conformer job submitted.")
+        self._track_job(
+            job_id,
+            command,
+            "Conformer job submitted.",
+            worker_policy=setup.worker_policy,
+        )
         return job_id
 
     def cancel(self) -> Any | None:
@@ -182,7 +188,7 @@ class ConformerGenerationModule(QWidget):
             self._reject(ValueError(), "There is no active conformer job to cancel.")
             return None
         try:
-            snapshot = self._jobs().cancel(self._active_job_id)
+            snapshot = self._jobs(self._tracked_worker_policy()).cancel(self._active_job_id)
         except Exception as error:
             self._reject(error, "The conformer job could not be cancelled.")
             return None
@@ -195,11 +201,17 @@ class ConformerGenerationModule(QWidget):
             self._reject(ValueError(), "No cancelled or completed conformer checkpoint is ready.")
             return None
         try:
-            job_id = self._jobs().resume(self._last_command)
+            policy = self._tracked_worker_policy()
+            job_id = self._jobs(policy).resume(self._last_command)
         except Exception as error:
             self._reject(error, "The conformer checkpoint could not be resumed.")
             return None
-        self._track_job(job_id, self._last_command, "Conformer checkpoint resumed.")
+        self._track_job(
+            job_id,
+            self._last_command,
+            "Conformer checkpoint resumed.",
+            worker_policy=policy,
+        )
         return job_id
 
     def refresh_status(self) -> Any | None:
@@ -207,7 +219,7 @@ class ConformerGenerationModule(QWidget):
             self._reject(ValueError(), "There is no conformer job to refresh.")
             return None
         try:
-            snapshot = self._jobs().status(self._active_job_id)
+            snapshot = self._jobs(self._tracked_worker_policy()).status(self._active_job_id)
         except Exception as error:
             self._reject(error, "The conformer job status is unavailable.")
             return None
@@ -414,12 +426,31 @@ class ConformerGenerationModule(QWidget):
             return False
         return True
 
-    def _track_job(self, job_id: str, command: Any, message: str) -> None:
+    def _track_job(
+        self,
+        job_id: str,
+        command: Any,
+        message: str,
+        *,
+        worker_policy: int | str,
+    ) -> None:
+        self._clear_job_display()
         self._active_job_id = job_id
         self._job_terminal = False
         self._last_command = command
+        self._job_worker_policy = worker_policy
         self._status.setText(message)
         self.job_submitted.emit(job_id)
+
+    def _clear_job_display(self) -> None:
+        self._progress.clear()
+        self._partials.clear()
+        self._qc_records = ()
+        self._qc_index = 0
+        self._qc_position.setText("0 / 0")
+        self._qc_preview.clear()
+        for row in range(self._qc_table.rowCount()):
+            self._qc_table.takeItem(row, 1)
 
     def _accept_snapshot(self, snapshot: Any) -> bool:
         if snapshot.job_id != self._active_job_id:
@@ -470,11 +501,26 @@ class ConformerGenerationModule(QWidget):
         return self._application
 
     def _jobs(self, worker_policy: int | str = "auto") -> ConformerJobProtocol:
+        if self._owns_job_service and self._job_worker_policy != worker_policy:
+            self._shutdown_owned_jobs()
         if self._job_service is None:
             services = import_module("pharmvalidate.application.services")
             self._job_service = services.ConformerJobService(max_workers=worker_policy)
             self._owns_job_service = True
+            self._job_worker_policy = worker_policy
         return self._job_service
+
+    def _shutdown_owned_jobs(self) -> None:
+        if self._job_service is None:
+            return
+        shutdown = getattr(self._job_service, "shutdown", None)
+        if callable(shutdown):
+            shutdown(wait=False)
+        self._job_service = None
+        self._owns_job_service = False
+
+    def _tracked_worker_policy(self) -> int | str:
+        return self._job_worker_policy if self._job_worker_policy is not None else "auto"
 
     def _reject(self, error: Exception, fallback: str) -> bool:
         if type(error).__name__ == "ValidationError":
