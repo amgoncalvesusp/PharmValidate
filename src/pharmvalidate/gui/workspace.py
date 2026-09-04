@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import partial
+from typing import Literal, Protocol
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QLabel,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pharmvalidate.application import WorkflowModuleCommand, WorkflowModuleResult
+
+NavigationDestination = Literal[
+    "new_project",
+    "open_project",
+    "run_tool",
+    "import_results",
+    "help",
+]
+
+
+class WorkflowModulePlanningService(Protocol):
+    def plan_module(self, command: WorkflowModuleCommand) -> WorkflowModuleResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class NavigationIntent:
+    destination: NavigationDestination
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolLaunchIntent:
+    tool_id: str
+    label: str
+    command: WorkflowModuleCommand | None
+
+
+@dataclass(frozen=True, slots=True)
+class _NavigationSpec:
+    destination: NavigationDestination
+    label: str
+    object_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolSpec:
+    tool_id: str
+    label: str
+    object_name: str
+    module_id: str | None
+
+
+_NAVIGATION_SPECS = (
+    _NavigationSpec("new_project", "New Validation Project", "newProjectButton"),
+    _NavigationSpec("open_project", "Open Existing Project", "openProjectButton"),
+    _NavigationSpec("run_tool", "Run Individual Tool", "runToolButton"),
+    _NavigationSpec("import_results", "Import Existing Results", "importResultsButton"),
+)
+_HELP_SPEC = _NavigationSpec("help", "Help Contents", "helpContentsAction")
+
+_TOOL_SPECS = (
+    _ToolSpec(
+        "molecular_conversion",
+        "Molecular Conversion",
+        "molecularConversionButton",
+        "chemistry.convert",
+    ),
+    _ToolSpec("conformers", "Conformer Generation", "conformersButton", "chemistry.conformers"),
+    _ToolSpec("dataset", "Dataset", "datasetButton", "datasets.import"),
+    _ToolSpec("active_selection", "Active Selection", "activeSelectionButton", None),
+    _ToolSpec("decoy_audit", "Decoy Audit", "decoyAuditButton", "datasets.audit"),
+    _ToolSpec("result_import", "Result Import", "resultImportButton", "pharmacophore.import"),
+    _ToolSpec("validation", "Validation", "validationButton", "validation.roc"),
+    _ToolSpec("plot_editor", "Plot Editor", "plotEditorButton", "reporting.figures"),
+    _ToolSpec("report_generator", "Report Generator", "reportGeneratorButton", "reporting.report"),
+)
+
+
+class Workspace(QWidget):
+    navigation_requested = Signal(object)
+    tool_launch_requested = Signal(object)
+    status_changed = Signal(str)
+    application_error = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        service: WorkflowModulePlanningService,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("centralWorkspace")
+        self._service = service
+        self._is_shutdown = False
+        self._pages = QStackedWidget(self)
+        self._pages.setObjectName("workspacePages")
+        self._pages.addWidget(self._build_home_page())
+        self._pages.addWidget(self._build_tool_launcher())
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.addWidget(self._pages)
+
+    @property
+    def is_shutdown(self) -> bool:
+        return self._is_shutdown
+
+    def navigation_entries(self) -> tuple[str, ...]:
+        return tuple(item.label for item in _NAVIGATION_SPECS)
+
+    def tool_entries(self) -> tuple[str, ...]:
+        return tuple(item.label for item in _TOOL_SPECS)
+
+    def request_navigation(self, destination: NavigationDestination) -> None:
+        spec = _navigation_spec(destination)
+        self.navigation_requested.emit(NavigationIntent(destination, spec.label))
+        if destination == "run_tool":
+            self.show_tool_launcher()
+        self.status_changed.emit(f"Selected: {spec.label}")
+
+    def show_tool_launcher(self) -> None:
+        self._pages.setCurrentIndex(1)
+        self.status_changed.emit("Choose an individual tool")
+
+    def show_home(self) -> None:
+        self._pages.setCurrentIndex(0)
+        self.status_changed.emit("Ready")
+
+    def launch_tool(self, tool_id: str) -> None:
+        spec = _tool_spec(tool_id)
+        command = (
+            WorkflowModuleCommand(module_id=spec.module_id) if spec.module_id is not None else None
+        )
+        intent = ToolLaunchIntent(spec.tool_id, spec.label, command)
+        self.tool_launch_requested.emit(intent)
+        if command is not None:
+            self._plan_tool(spec, command)
+        else:
+            self.status_changed.emit(f"Selected: {spec.label}")
+
+    def shutdown(self) -> None:
+        if self._is_shutdown:
+            return
+        self._is_shutdown = True
+        self._service = _ClosedService()
+
+    def _plan_tool(self, spec: _ToolSpec, command: WorkflowModuleCommand) -> None:
+        try:
+            self._service.plan_module(command)
+        except Exception as error:
+            message = f"Could not prepare {spec.label}: {error}"
+            self.application_error.emit(message)
+            self.status_changed.emit(message)
+        else:
+            self.status_changed.emit(f"Ready to open: {spec.label}")
+
+    def _build_home_page(self) -> QWidget:
+        page = QWidget(self._pages)
+        page.setObjectName("homePage")
+        layout = QVBoxLayout(page)
+        title = QLabel("PharmValidate", page)
+        title.setObjectName("homeTitle")
+        layout.addWidget(title)
+        for spec in _NAVIGATION_SPECS:
+            button = QPushButton(spec.label, page)
+            button.setObjectName(spec.object_name)
+            button.clicked.connect(partial(self.request_navigation, spec.destination))
+            layout.addWidget(button)
+        layout.addStretch(1)
+        return page
+
+    def _build_tool_launcher(self) -> QWidget:
+        page = QWidget(self._pages)
+        page.setObjectName("toolLauncherPage")
+        layout = QGridLayout(page)
+        title = QLabel("Run Individual Tool", page)
+        title.setObjectName("toolLauncherTitle")
+        layout.addWidget(title, 0, 0, 1, 3)
+        for index, spec in enumerate(_TOOL_SPECS):
+            button = QPushButton(spec.label, page)
+            button.setObjectName(spec.object_name)
+            button.clicked.connect(partial(self.launch_tool, spec.tool_id))
+            layout.addWidget(button, 1 + index // 3, index % 3)
+        back_button = QPushButton("Back", page)
+        back_button.setObjectName("toolLauncherBackButton")
+        back_button.clicked.connect(self.show_home)
+        layout.addWidget(back_button, 4, 0, 1, 3)
+        return page
+
+
+class _ClosedService:
+    def plan_module(self, command: WorkflowModuleCommand) -> WorkflowModuleResult:
+        del command
+        raise RuntimeError("The desktop workspace is closed.")
+
+
+def _navigation_spec(destination: NavigationDestination) -> _NavigationSpec:
+    for spec in (*_NAVIGATION_SPECS, _HELP_SPEC):
+        if spec.destination == destination:
+            return spec
+    raise ValueError(f"Unknown navigation destination: {destination!r}.")
+
+
+def _tool_spec(tool_id: str) -> _ToolSpec:
+    for spec in _TOOL_SPECS:
+        if spec.tool_id == tool_id:
+            return spec
+    raise ValueError(f"Unknown individual tool: {tool_id!r}.")
+
+
+__all__ = [
+    "NavigationDestination",
+    "NavigationIntent",
+    "ToolLaunchIntent",
+    "WorkflowModulePlanningService",
+    "Workspace",
+]
