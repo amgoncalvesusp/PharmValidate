@@ -1,5 +1,3 @@
-"""Locale-independent, formula-safe XLSX export for frozen scientific results."""
-
 from __future__ import annotations
 
 import json
@@ -31,6 +29,7 @@ from pharmvalidate.domain.validation import (
     ValidationWarning,
 )
 from pharmvalidate.domain.warnings import ScientificWarning
+from pharmvalidate.projects.audit_log import AuditEntry
 from pharmvalidate.projects.bundle_io import fsync_directory
 from pharmvalidate.projects.schema import ProjectManifest, validate_relative_locator
 from pharmvalidate.validation.bootstrap import BootstrapMetricsResult
@@ -62,6 +61,7 @@ class WorkbookAnalysis(RevalidatedFrozenModel):
     scientific_warnings: tuple[ScientificWarning, ...] = ()
     validation_warnings: tuple[ValidationWarning, ...] = ()
     provenance_records: tuple[ProvenanceRecord, ...] = ()
+    audit_entries: tuple[AuditEntry, ...] = ()
 
     @model_validator(mode="after")
     def _require_coherent_evidence(self) -> WorkbookAnalysis:
@@ -94,8 +94,6 @@ def export_full_analysis_workbook(
     project_or_analysis: ProjectManifest | WorkbookAnalysis,
     path: str | os.PathLike[str],
 ) -> Path:
-    """Write a formula-safe workbook atomically, refusing any existing destination."""
-
     requested, destination = _validated_destination(path)
     evidence = _validated_evidence(project_or_analysis)
     specs = _build_sheet_specs(evidence)
@@ -149,14 +147,12 @@ def _require_safe_parent(parent: Path) -> None:
         raise ValueError("Workbook destination parent must be a directory.")
 
 
-def _build_sheet_specs(
-    evidence: ProjectManifest | WorkbookAnalysis,
-) -> tuple[_SheetSpec, ...]:
+def _build_sheet_specs(evidence: ProjectManifest | WorkbookAnalysis):
     project = evidence.project if isinstance(evidence, WorkbookAnalysis) else evidence
     specs = [_project_sheet(project)]
     if not isinstance(evidence, WorkbookAnalysis):
         if project.warnings:
-            specs.append(_warnings_sheet(project, (), ()))
+            specs.append(_warnings_sheet(project, (), (), ()))
         if project.provenance_references:
             specs.append(_provenance_sheet(project, ()))
         return tuple(specs)
@@ -182,8 +178,17 @@ def _analysis_sheets(analysis: WorkbookAnalysis) -> list[_SheetSpec]:
     if analysis.bootstrap is not None:
         specs.append(_bootstrap_sheet(analysis.bootstrap))
     warnings = _all_validation_warnings(analysis)
-    if analysis.project.warnings or analysis.scientific_warnings or warnings:
-        specs.append(_warnings_sheet(analysis.project, analysis.scientific_warnings, warnings))
+    if (
+        analysis.project.warnings
+        or analysis.scientific_warnings
+        or warnings
+        or analysis.audit_entries
+    ):
+        specs.append(
+            _warnings_sheet(
+                analysis.project, analysis.scientific_warnings, warnings, analysis.audit_entries
+            )
+        )
     if analysis.project.provenance_references or analysis.provenance_records:
         specs.append(_provenance_sheet(analysis.project, analysis.provenance_records))
     return specs
@@ -543,6 +548,7 @@ def _warnings_sheet(
     project: ProjectManifest,
     scientific: Sequence[ScientificWarning],
     validation: Sequence[ValidationWarning],
+    audit: Sequence[AuditEntry],
 ) -> _SheetSpec:
     rows: list[tuple[object, ...]] = [
         ("Project", item.code, item.message, item.subject_id, item.run_id, item.warning_id, None)
@@ -556,6 +562,13 @@ def _warnings_sheet(
         ("Validation", item.code, item.message, item.affected_parent_ids, None, None, item.details)
         for item in validation
     )
+    for item in audit:
+        warning_ids = item.warning_ids or ((item.warning_id,) if item.warning_id else ())
+        details = {"input_digest": item.input_digest, "reviewed_by": item.reviewed_by}
+        rows.extend(
+            ("Audit", item.action_code, item.summary, None, item.run_id, warning_id, details)
+            for warning_id in warning_ids
+        )
     headers = ("Source", "Code", "Message", "Subject IDs", "Run ID", "Warning ID", "Details")
     return _SheetSpec("Warnings", headers, tuple(rows))
 

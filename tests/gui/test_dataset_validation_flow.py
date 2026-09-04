@@ -174,6 +174,14 @@ def _generic_import(tmp_path: Path, *, add_valid: bool = True):
     )
 
 
+def _gate_command(tmp_path: Path, *, run_id: str = "test-run", **evidence: Any):
+    return DataQualityGateCommand(
+        project_root=str(tmp_path / "project"),
+        run_id=run_id,
+        **evidence,
+    )
+
+
 def test_dataset_dashboard_traces_every_row_and_reports_canonical_problems() -> None:
     result = _critical_dataset()
 
@@ -207,7 +215,7 @@ def test_active_selection_funnel_is_derived_from_trace_and_preserves_exclusions(
 
 
 def test_gate_never_allows_critical_dataset_states_to_be_overridden(tmp_path: Path) -> None:
-    gate_command = DataQualityGateCommand(dataset_audit=_critical_dataset())
+    gate_command = _gate_command(tmp_path, run_id="run-critical", dataset_audit=_critical_dataset())
     gate = build_data_quality_gate(gate_command)
 
     assert not gate.can_proceed
@@ -221,8 +229,6 @@ def test_gate_never_allows_critical_dataset_states_to_be_overridden(tmp_path: Pa
                 gate_command=gate_command,
                 expected_input_digest=gate.input_digest,
                 warning_ids=gate.warning_ids,
-                project_root=str(tmp_path),
-                run_id="run-critical",
                 reviewed_by="Adriano Marques Gonçalves (UNIARA)",
             )
         )
@@ -251,8 +257,6 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
             gate_command=command,
             expected_input_digest=gate.input_digest,
             warning_ids=gate.warning_ids,
-            project_root=str(project_root),
-            run_id="run-warning-review",
             reviewed_by="Adriano Marques Gonçalves (UNIARA)",
         )
     )
@@ -269,18 +273,21 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
     assert entries[0].warning_ids == gate.warning_ids
     assert entries[0].input_digest == gate.input_digest
     assert entries[0].reviewed_by == "Adriano Marques Gonçalves (UNIARA)"
+    assert entries[0].warning_id == f"warning-set.{entries[0].warning_set_digest}"
 
     rebuilt = build_data_quality_gate(command)
     assert rebuilt.can_proceed
     assert rebuilt.review == reviewed.review
+    other_project = DataQualityGateCommand.model_validate(
+        {**command.model_dump(mode="json"), "project_root": str(tmp_path / "other-project")}
+    )
+    assert not build_data_quality_gate(other_project).can_proceed
     assert (
         review_data_quality_warnings(
             DataQualityWarningReviewCommand(
                 gate_command=command,
                 expected_input_digest=gate.input_digest,
                 warning_ids=gate.warning_ids,
-                project_root=str(project_root),
-                run_id="run-warning-review",
                 reviewed_by="Ignored repeat reviewer",
             )
         ).review
@@ -305,8 +312,6 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
                 gate_command=changed_command,
                 expected_input_digest=gate.input_digest,
                 warning_ids=gate.warning_ids,
-                project_root=str(project_root),
-                run_id="stale-review",
                 reviewed_by="Reviewer",
             )
         )
@@ -341,40 +346,22 @@ def test_unstructured_or_unrelated_review_records_never_authorize_gate(tmp_path:
     assert not rebuilt.review_is_stale
 
 
-def test_review_context_must_match_the_gate_audit_context(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    command = DataQualityGateCommand(
-        dataset_audit=_warning_dataset(),
-        project_root=str(project_root),
-        run_id="expected-run",
-    )
-    gate = build_data_quality_gate(command)
-
-    with pytest.raises(ValueError, match="context"):
-        review_data_quality_warnings(
-            DataQualityWarningReviewCommand(
-                gate_command=command,
-                expected_input_digest=gate.input_digest,
-                warning_ids=gate.warning_ids,
-                project_root=str(tmp_path / "other-project"),
-                run_id="different-run",
-                reviewed_by="Reviewer",
-            )
-        )
-    assert not (tmp_path / "other-project" / "audit.ndjson").exists()
+def test_gate_requires_context_and_review_command_cannot_override_it() -> None:
+    with pytest.raises(Exception):
+        DataQualityGateCommand.model_validate({"dataset_audit": _warning_dataset()})
+    assert "project_root" not in DataQualityWarningReviewCommand.model_fields
+    assert "run_id" not in DataQualityWarningReviewCommand.model_fields
 
 
 def test_warning_review_rejects_unknown_ids_and_append_failure_never_unlocks(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    gate_command = DataQualityGateCommand(dataset_audit=_warning_dataset())
+    gate_command = _gate_command(tmp_path, run_id="run-failure", dataset_audit=_warning_dataset())
     gate = build_data_quality_gate(gate_command)
     common: dict[str, Any] = {
         "gate_command": gate_command,
         "expected_input_digest": gate.input_digest,
-        "project_root": str(tmp_path),
-        "run_id": "run-failure",
         "reviewed_by": "Reviewer",
     }
     with pytest.raises(ValueError, match="unknown"):
@@ -385,6 +372,9 @@ def test_warning_review_rejects_unknown_ids_and_append_failure_never_unlocks(
     class _FailingAudit:
         def __init__(self, _root: Path) -> None:
             pass
+
+        def warning_set_review_state(self, **_kwargs: object):
+            return None, False
 
         def mark_warning_set_reviewed(self, **_kwargs: object) -> None:
             raise OSError("disk full")
@@ -500,28 +490,32 @@ def test_invalid_import_row_is_visible_and_critical_at_the_gate(
     assert _cell_text(table, 0, 0) == "2"
     assert _cell_text(table, 0, 4) == "INVALID"
     assert _cell_text(table, 0, 5) == "INVALID_SCORE"
-    gate = build_data_quality_gate(DataQualityGateCommand(pharmacophore_import=outcome.result))
+    gate = build_data_quality_gate(_gate_command(tmp_path, pharmacophore_import=outcome.result))
     assert not gate.can_proceed
     assert gate.error_count == 1
     _dispose(widget, qapp)
 
 
-def test_gate_snapshot_rejects_forged_readiness_and_malformed_evidence() -> None:
-    gate = build_data_quality_gate(DataQualityGateCommand(dataset_audit=_critical_dataset()))
+def test_gate_snapshot_rejects_forged_readiness_and_malformed_evidence(
+    tmp_path: Path,
+) -> None:
+    gate = build_data_quality_gate(_gate_command(tmp_path, dataset_audit=_critical_dataset()))
     payload = gate.model_dump(mode="json")
     payload["can_proceed"] = True
     with pytest.raises(Exception):
         type(gate).model_validate(payload)
 
-    warning_gate = build_data_quality_gate(DataQualityGateCommand(dataset_audit=_warning_dataset()))
+    warning_gate = build_data_quality_gate(
+        _gate_command(tmp_path, dataset_audit=_warning_dataset())
+    )
     payload = warning_gate.model_dump(mode="json")
     payload["input_digest"] = "not-a-digest"
     with pytest.raises(Exception):
         type(warning_gate).model_validate(payload)
 
 
-def test_gate_rejects_a_fabricated_review_without_audit_evidence() -> None:
-    gate = build_data_quality_gate(DataQualityGateCommand(dataset_audit=_warning_dataset()))
+def test_gate_rejects_a_fabricated_review_without_audit_evidence(tmp_path: Path) -> None:
+    gate = build_data_quality_gate(_gate_command(tmp_path, dataset_audit=_warning_dataset()))
     fabricated = DataQualityWarningReview(
         input_digest=gate.input_digest,
         warning_ids=gate.warning_ids,
@@ -532,6 +526,8 @@ def test_gate_rejects_a_fabricated_review_without_audit_evidence() -> None:
     with pytest.raises(Exception):
         DataQualityGateCommand(
             dataset_audit=_warning_dataset(),
+            project_root=str(tmp_path),
+            run_id="fabricated-run",
             review=fabricated,  # type: ignore[call-arg]
         )
 
@@ -558,7 +554,9 @@ def test_dataset_gui_renders_audit_funnel_gate_and_review_status(
     assert _label(widget, "activeSelectionFunnel").text() == "4 → 3 → 2 → 1"
     assert _table(widget, "activeSelectionTrace").rowCount() == 4
 
-    gate = widget.show_data_quality_gate(DataQualityGateCommand(dataset_audit=_warning_dataset()))
+    gate = widget.show_data_quality_gate(
+        _gate_command(tmp_path, run_id="gui-review", dataset_audit=_warning_dataset())
+    )
     assert gate is not None and not gate.can_proceed
     assert "review" in _label(widget, "dataQualityGateStatus").text().lower()
     assert "UNEXPECTED_CLASS_RATIO" in _label(widget, "dataQualityGateWarnings").text()
@@ -569,12 +567,18 @@ def test_dataset_gui_renders_audit_funnel_gate_and_review_status(
     button.click()
     assert requests == [True]
     assert widget.review_gate_warnings(
-        project_root=tmp_path,
-        run_id="gui-review",
         reviewed_by="Adriano Marques Gonçalves (UNIARA)",
     )
     assert "ready" in _label(widget, "dataQualityGateStatus").text().lower()
     assert not button.isEnabled()
+    rebuilt = widget.show_data_quality_gate(
+        _gate_command(tmp_path, run_id="gui-review", dataset_audit=_warning_dataset())
+    )
+    assert rebuilt is not None and rebuilt.can_proceed
+    other_run = widget.show_data_quality_gate(
+        _gate_command(tmp_path, run_id="other-run", dataset_audit=_warning_dataset())
+    )
+    assert other_run is not None and not other_run.can_proceed
     _dispose(widget, qapp)
 
 

@@ -229,6 +229,7 @@ class AuditLog:
             action_code="warning.reviewed",
             run_id=run_id,
             summary=f"Data quality warning set {warning_set_digest} reviewed by {reviewed_by}.",
+            warning_id=f"warning-set.{warning_set_digest}",
             input_digest=input_digest,
             warning_ids=stable_ids,
             warning_set_digest=warning_set_digest,

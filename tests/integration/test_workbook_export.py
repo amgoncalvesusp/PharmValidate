@@ -27,6 +27,7 @@ from pharmvalidate.domain import (
     WarningCode,
 )
 from pharmvalidate.domain.validation import ThresholdMode, ValidationInput, ValidationWarning
+from pharmvalidate.projects import AuditLog
 from pharmvalidate.projects.schema import (
     ProjectManifest,
     ProjectMetadata,
@@ -252,6 +253,33 @@ def test_full_workbook_has_applicable_sheets_formatting_and_frozen_values(tmp_pa
             for cell in row:
                 if isinstance(cell.value, str):
                     assert cell.data_type != "f"
+
+
+def test_workbook_exports_legacy_and_structured_warning_review_ids(tmp_path: Path) -> None:
+    audit = AuditLog(tmp_path / "project")
+    legacy = audit.mark_warning_reviewed(
+        warning_id="legacy-warning",
+        run_id="run-1",
+        summary="Legacy review.",
+    )
+    structured = audit.mark_warning_set_reviewed(
+        input_digest="a" * 64,
+        warning_ids=("warning-a", "warning-b"),
+        reviewed_by="Reviewer",
+        run_id="run-1",
+    )
+    analysis = _analysis().model_copy(update={"audit_entries": (legacy, structured)})
+    destination = tmp_path / "warning-reviews.xlsx"
+
+    export_full_analysis_workbook(analysis, destination)
+
+    workbook = load_workbook(destination)
+    rows = tuple(
+        row
+        for row in workbook["Warnings"].iter_rows(min_row=2, values_only=True)
+        if row[0] == "Audit"
+    )
+    assert [row[5] for row in rows] == ["legacy-warning", "warning-a", "warning-b"]
 
 
 def test_project_only_omits_inapplicable_sheets_and_rejects_ambiguous_mapping(

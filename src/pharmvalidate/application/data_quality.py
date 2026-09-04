@@ -217,8 +217,16 @@ class DataQualityGateCommand(FrozenDomainModel):
     active_selection: ActiveSelectionResult | None = None
     decoy_audit: DecoyAuditResult | None = None
     pharmacophore_import: PharmacophoreImportResult | None = None
-    project_root: str | None = None
-    run_id: str | None = None
+    project_root: str
+    run_id: str
+
+    @field_validator("project_root", "run_id")
+    @classmethod
+    def _review_context(cls, value: str, info) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Gate review context must not be blank.")
+        return str(Path(normalized).resolve()) if info.field_name == "project_root" else normalized
 
     @model_validator(mode="after")
     def _require_evidence(self) -> DataQualityGateCommand:
@@ -231,12 +239,6 @@ class DataQualityGateCommand(FrozenDomainModel):
             )
         ):
             raise ValueError("The data quality gate requires typed input evidence.")
-        if (self.project_root is None) != (self.run_id is None):
-            raise ValueError("project_root and run_id must be supplied together.")
-        if any(
-            value is not None and not value.strip() for value in (self.project_root, self.run_id)
-        ):
-            raise ValueError("Gate review context must not be blank.")
         return self
 
 
@@ -308,8 +310,6 @@ class DataQualityWarningReviewCommand(FrozenDomainModel):
     gate_command: DataQualityGateCommand
     expected_input_digest: str
     warning_ids: tuple[str, ...]
-    project_root: str
-    run_id: str
     reviewed_by: str
 
     @field_validator("warning_ids")
@@ -327,7 +327,7 @@ class DataQualityWarningReviewCommand(FrozenDomainModel):
             raise ValueError("expected_input_digest must be a lowercase SHA-256 digest.")
         return normalized
 
-    @field_validator("project_root", "run_id", "reviewed_by")
+    @field_validator("reviewed_by")
     @classmethod
     def _required_text(cls, value: str) -> str:
         normalized = value.strip()
@@ -490,19 +490,18 @@ def build_data_quality_gate(command: DataQualityGateCommand) -> DataQualityGateS
     counts = _gate_counts(command)
     review = None
     stale = False
-    if command.project_root is not None and command.run_id is not None:
-        entry, stale = AuditLog(Path(command.project_root)).warning_set_review_state(
+    entry, stale = AuditLog(Path(command.project_root)).warning_set_review_state(
+        input_digest=digest,
+        warning_ids=warning_ids,
+        run_id=command.run_id,
+    )
+    if entry is not None:
+        review = DataQualityWarningReview(
             input_digest=digest,
             warning_ids=warning_ids,
-            run_id=command.run_id,
+            reviewed_by=entry.reviewed_by or "",
+            run_id=entry.run_id,
         )
-        if entry is not None:
-            review = DataQualityWarningReview(
-                input_digest=digest,
-                warning_ids=warning_ids,
-                reviewed_by=entry.reviewed_by or "",
-                run_id=entry.run_id,
-            )
     return DataQualityGateSnapshot(
         **counts,
         error_count=len(critical_ids),
@@ -531,22 +530,15 @@ def review_data_quality_warnings(
         raise ValueError("The review contains unknown warning ID(s).")
     if requested != current or not requested:
         raise ValueError("Explicit review must cover every current warning.")
-    gate_root = command.gate_command.project_root
-    gate_run_id = command.gate_command.run_id
-    if gate_root is not None and (
-        Path(gate_root).resolve() != Path(command.project_root).resolve()
-        or gate_run_id != command.run_id
-    ):
-        raise ValueError("The warning review context must match the evaluated gate.")
     if snapshot.review is not None:
         return snapshot
     review = DataQualityWarningReview(
         input_digest=snapshot.input_digest,
         warning_ids=command.warning_ids,
         reviewed_by=command.reviewed_by,
-        run_id=command.run_id,
+        run_id=command.gate_command.run_id,
     )
-    AuditLog(Path(command.project_root)).mark_warning_set_reviewed(
+    AuditLog(Path(command.gate_command.project_root)).mark_warning_set_reviewed(
         input_digest=review.input_digest,
         warning_ids=review.warning_ids,
         reviewed_by=review.reviewed_by,

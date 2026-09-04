@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from importlib import import_module
-from pathlib import Path
 from typing import Any, Protocol
 
 from PySide6.QtCore import Signal
@@ -158,8 +157,6 @@ class DatasetValidationModule(QWidget):
     def review_gate_warnings(
         self,
         *,
-        project_root: Path | str,
-        run_id: str,
         reviewed_by: str,
     ) -> bool:
         if self._gate_snapshot is None or self._gate_command is None:
@@ -170,8 +167,6 @@ class DatasetValidationModule(QWidget):
                 gate_command=self._gate_command,
                 expected_input_digest=self._gate_snapshot.input_digest,
                 warning_ids=self._gate_snapshot.warning_ids,
-                project_root=str(project_root),
-                run_id=run_id,
                 reviewed_by=reviewed_by,
             )
             snapshot = self._application_service().review_data_quality_warnings(command)
