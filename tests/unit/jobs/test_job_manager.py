@@ -442,6 +442,21 @@ def test_completed_process_status_remains_stable_after_shutdown() -> None:
     assert manager.status(job_id).status is JobStatus.COMPLETED
 
 
+def test_cancelling_completed_process_after_shutdown_is_idempotent() -> None:
+    manager = JobManager(max_workers=1)
+    job_id = manager.submit(
+        "conformer.batch",
+        _progress_runner,
+        dispatch=DispatchMode.PROCESS,
+    )
+    _wait_until(lambda: manager.status(job_id).status is JobStatus.COMPLETED)
+    manager.shutdown()
+
+    snapshot = manager.cancel(job_id)
+
+    assert snapshot.status is JobStatus.COMPLETED
+
+
 def test_nonblocking_shutdown_keeps_process_runtime_alive_until_job_finishes() -> None:
     manager = JobManager(max_workers=1)
     job_id = manager.submit(
