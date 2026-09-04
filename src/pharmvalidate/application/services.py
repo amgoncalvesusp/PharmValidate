@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pharmvalidate.jobs.cancellation import CancellationToken
+from pharmvalidate.jobs.manager import JobManager
+from pharmvalidate.jobs.models import DispatchMode, JobSnapshot
 
 from .commands import (
     BatchRunCommand,
@@ -37,9 +39,10 @@ from .commands import (
     run_roc_analysis_command,
     run_workflow_module,
 )
+from .molecular import MolecularWorkflowService, run_conformer_job_command
 
 
-class WorkflowService:
+class WorkflowService(MolecularWorkflowService):
     def build_plan(self, command: BuildWorkflowCommand) -> BuildWorkflowResult:
         return run_build_workflow(command)
 
@@ -85,4 +88,37 @@ class WorkflowService:
         return expose_crossminer_artifacts(command)
 
 
-__all__ = ["WorkflowService"]
+class ConformerJobService:
+    """Submit resumable conformer commands through the shared JobManager protocol."""
+
+    def __init__(
+        self,
+        *,
+        max_workers: int | str = "auto",
+        manager: JobManager | None = None,
+    ) -> None:
+        self._manager = manager or JobManager(max_workers=max_workers)
+
+    def submit(self, command: ConformerBatchCommand) -> str:
+        return self._manager.submit(
+            "conformer.batch",
+            run_conformer_job_command,
+            args=(command,),
+            dispatch=DispatchMode.AUTO,
+            total_units=len(command.records),
+        )
+
+    def resume(self, command: ConformerBatchCommand) -> str:
+        return self.submit(command)
+
+    def cancel(self, job_id: str) -> JobSnapshot:
+        return self._manager.cancel(job_id)
+
+    def status(self, job_id: str) -> JobSnapshot:
+        return self._manager.status(job_id)
+
+    def shutdown(self, *, wait: bool = True) -> None:
+        self._manager.shutdown(wait=wait)
+
+
+__all__ = ["ConformerJobService", "WorkflowService"]
