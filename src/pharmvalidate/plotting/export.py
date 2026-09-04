@@ -202,8 +202,7 @@ def _sanitize_csv_rows(
     rows: Sequence[Mapping[str, object]],
 ) -> tuple[dict[str, object], ...]:
     return tuple(
-        {field: _sanitize_csv_value(value) for field, value in row.items()}
-        for row in rows
+        {field: _sanitize_csv_value(value) for field, value in row.items()} for row in rows
     )
 
 
