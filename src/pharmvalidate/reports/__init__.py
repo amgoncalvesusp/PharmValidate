@@ -5,6 +5,16 @@ from .interpretation import (
     InterpretationRuleId,
     interpret_validation,
 )
+from .methods_text import (
+    BootstrapMethods,
+    ConformerMethods,
+    EnrichmentMethods,
+    HitListMethods,
+    ImportedPharmacophoreMethods,
+    MethodsTextProject,
+    RocMethods,
+    generate_methods_text,
+)
 from .models import (
     ClassCountEvidence,
     InterpretationInput,
@@ -22,16 +32,24 @@ from .workbook import (
 
 __all__ = [
     "INTERPRETATION_RULE_IDS",
+    "BootstrapMethods",
     "ClassCountEvidence",
+    "ConformerMethods",
+    "EnrichmentMethods",
+    "HitListMethods",
+    "ImportedPharmacophoreMethods",
     "InterpretationInput",
     "InterpretationRuleId",
     "InterpretationSeverity",
     "InterpretationStatement",
     "IntervalEvidence",
     "MetricEvidence",
+    "MethodsTextProject",
+    "RocMethods",
     "WorkbookAnalysis",
     "WorkbookExportError",
     "WarningEvidence",
     "export_full_analysis_workbook",
+    "generate_methods_text",
     "interpret_validation",
 ]
