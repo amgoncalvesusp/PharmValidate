@@ -72,6 +72,25 @@ _MANIFEST_COLUMNS = (
 ProgressCallback = Callable[..., None]
 
 
+def run_conformer_batch_job(
+    cancellation_token: CancellationToken,
+    emit_progress: ProgressCallback,
+    records: tuple[ConformerBatchParent, ...] | list[ConformerBatchParent],
+    config: ConformerBatchConfig,
+    output_dir: Path | str,
+    checkpoint: Path | str,
+) -> ConformerBatchResult:
+    """Adapt the conformer worker to the picklable JobManager runner protocol."""
+    return run_conformer_batch(
+        records,
+        config,
+        output_dir,
+        checkpoint,
+        cancellation_token,
+        emit_progress,
+    )
+
+
 def run_conformer_batch(
     records: tuple[ConformerBatchParent, ...] | list[ConformerBatchParent],
     config: ConformerBatchConfig,
@@ -932,4 +951,4 @@ def _ordered_variant_digest(
     return sha256("\n".join(payload_rows).encode("utf-8")).hexdigest()
 
 
-__all__ = ["run_conformer_batch"]
+__all__ = ["run_conformer_batch", "run_conformer_batch_job"]

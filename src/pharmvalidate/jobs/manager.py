@@ -73,8 +73,10 @@ class _ProcessRuntime:
     executor: ProcessPoolExecutor
 
     def shutdown(self, *, wait: bool, cancel_futures: bool) -> None:
-        self.executor.shutdown(wait=wait, cancel_futures=cancel_futures)
-        self.manager.shutdown()
+        try:
+            self.executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+        finally:
+            self.manager.shutdown()
 
 
 class _RemoteCancellationToken:
@@ -96,6 +98,8 @@ class JobManager:
         self._process_runtime: _ProcessRuntime | None = None
         self._jobs: dict[str, _JobRecord] = {}
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
+        self._shutdown = False
 
     def submit(
         self,
@@ -108,69 +112,35 @@ class JobManager:
         total_units: int | None = None,
     ) -> str:
         normalized_type = _normalize_job_type(job_type)
-        resolved_dispatch = _normalize_dispatch_mode(dispatch)
+        requested_dispatch = _normalize_dispatch_mode(dispatch)
+        resolved_dispatch = resolve_dispatch_mode(normalized_type, requested_dispatch)
         normalized_total_units = _normalize_total_units(total_units)
         job_id = str(uuid4())
-        submitted_at = datetime.now(UTC)
         payload_kwargs = dict(kwargs or {})
-        placeholder_future: Future[object] = Future()
-        record: _JobRecord
-        if resolved_dispatch is DispatchMode.PROCESS:
-            runtime = self._get_process_runtime()
-            cancellation_handle = runtime.manager.Event()
-            progress_queue = runtime.manager.Queue()
-            record = _JobRecord(
+        with self._lifecycle_lock:
+            self._require_active()
+            record, runtime = self._create_job_record(
                 job_id=job_id,
                 job_type=normalized_type,
                 dispatch_mode=resolved_dispatch,
-                worker_count=self._worker_count,
-                submitted_at=submitted_at,
                 total_units=normalized_total_units,
-                cancellation_handle=cancellation_handle,
-                future=placeholder_future,
-                progress_queue=progress_queue,
             )
-        else:
-            cancellation_handle = CancellationToken()
-            record = _JobRecord(
-                job_id=job_id,
-                job_type=normalized_type,
-                dispatch_mode=resolved_dispatch,
-                worker_count=self._worker_count,
-                submitted_at=submitted_at,
-                total_units=normalized_total_units,
-                cancellation_handle=cancellation_handle,
-                future=placeholder_future,
-            )
-        with self._lock:
-            self._jobs[job_id] = record
-        if resolved_dispatch is DispatchMode.PROCESS:
-            runtime = self._get_process_runtime()
-            future = runtime.executor.submit(
-                _run_process_job,
+            future = self._schedule_job(
+                record,
+                runtime,
                 runner,
-                cancellation_handle,
-                record.progress_queue,
-                job_id,
                 tuple(args),
                 payload_kwargs,
             )
-        else:
-            future = self._thread_pool.submit(
-                _run_thread_job,
-                runner,
-                cancellation_handle,
-                _build_progress_callback(record, self._record_progress),
-                tuple(args),
-                payload_kwargs,
+            record.future = future
+            with self._lock:
+                self._jobs[job_id] = record
+            future.add_done_callback(
+                lambda completed_future, tracked_record=record: self._finalize_record(
+                    tracked_record,
+                    completed_future,
+                )
             )
-        record.future = future
-        future.add_done_callback(
-            lambda completed_future, tracked_record=record: self._finalize_record(
-                tracked_record,
-                completed_future,
-            )
-        )
         return job_id
 
     def cancel(self, job_id: str) -> JobSnapshot:
@@ -182,16 +152,80 @@ class JobManager:
     def status(self, job_id: str) -> JobSnapshot:
         record = self._require_job(job_id)
         with record.lock:
-            self._drain_progress_queue(record)
+            self._consume_progress_queue(record)
             self._mark_started(record)
             self._finalize_if_done(record)
             return self._build_snapshot(record)
 
     def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
-        self._thread_pool.shutdown(wait=wait, cancel_futures=cancel_futures)
-        if self._process_runtime is not None:
-            self._process_runtime.shutdown(wait=wait, cancel_futures=cancel_futures)
+        with self._lifecycle_lock:
+            if self._shutdown:
+                return
+            self._shutdown = True
+            process_runtime = self._process_runtime
             self._process_runtime = None
+        try:
+            self._thread_pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+        finally:
+            if process_runtime is not None:
+                process_runtime.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+    def _create_job_record(
+        self,
+        *,
+        job_id: str,
+        job_type: str,
+        dispatch_mode: DispatchMode,
+        total_units: int | None,
+    ) -> tuple[_JobRecord, _ProcessRuntime | None]:
+        runtime: _ProcessRuntime | None = None
+        progress_queue: Any | None = None
+        cancellation_handle: object = CancellationToken()
+        if dispatch_mode is DispatchMode.PROCESS:
+            runtime = self._get_process_runtime()
+            cancellation_handle = runtime.manager.Event()
+            progress_queue = runtime.manager.Queue()
+        return (
+            _JobRecord(
+                job_id=job_id,
+                job_type=job_type,
+                dispatch_mode=dispatch_mode,
+                worker_count=self._worker_count,
+                submitted_at=datetime.now(UTC),
+                total_units=total_units,
+                cancellation_handle=cancellation_handle,
+                future=Future(),
+                progress_queue=progress_queue,
+            ),
+            runtime,
+        )
+
+    def _schedule_job(
+        self,
+        record: _JobRecord,
+        runtime: _ProcessRuntime | None,
+        runner: JobRunner,
+        args: Sequence[object],
+        kwargs: Mapping[str, object],
+    ) -> Future[object]:
+        if runtime is not None:
+            return runtime.executor.submit(
+                _run_process_job,
+                runner,
+                record.cancellation_handle,
+                record.progress_queue,
+                record.job_id,
+                args,
+                kwargs,
+            )
+        return self._thread_pool.submit(
+            _run_thread_job,
+            runner,
+            record.cancellation_handle,
+            _build_progress_callback(record, self._record_progress),
+            args,
+            kwargs,
+        )
 
     def _record_progress(
         self,
@@ -266,6 +300,15 @@ class JobManager:
             if record.started_at is None:
                 record.started_at = event.timestamp
 
+    def _consume_progress_queue(self, record: _JobRecord) -> bool:
+        try:
+            self._drain_progress_queue(record)
+        except Exception as exc:
+            _record_failure(record, exc)
+            _cancel_handle(record.cancellation_handle)
+            return False
+        return True
+
     def _finalize_if_done(self, record: _JobRecord) -> None:
         if record.finalized or not record.future.done():
             return
@@ -274,20 +317,24 @@ class JobManager:
     def _finalize_done_record(self, record: _JobRecord, future: Future[object]) -> None:
         if record.finalized:
             return
-        self._drain_progress_queue(record)
+        progress_is_valid = self._consume_progress_queue(record)
         if record.started_at is None and not future.cancelled():
             record.started_at = datetime.now(UTC)
         record.finished_at = datetime.now(UTC)
-        record.finalized = True
         if future.cancelled():
+            record.finalized = True
             return
         try:
             result = future.result()
         except Exception as exc:
-            record.error_type = type(exc).__name__
-            record.error_message = str(exc)
-            return
-        record.result_payload = _serialize_result_payload(result)
+            _record_failure(record, exc)
+        else:
+            if progress_is_valid and record.error_type is None:
+                try:
+                    record.result_payload = _serialize_result_payload(result)
+                except Exception as exc:
+                    _record_failure(record, exc)
+        record.finalized = True
 
     def _require_job(self, job_id: str) -> _JobRecord:
         with self._lock:
@@ -297,13 +344,19 @@ class JobManager:
                 raise KeyError(f"Unknown job_id '{job_id}'.") from exc
 
     def _get_process_runtime(self) -> _ProcessRuntime:
-        if self._process_runtime is None:
-            manager = create_sync_manager()
-            self._process_runtime = _ProcessRuntime(
-                manager=manager,
-                executor=ProcessPoolExecutor(max_workers=self._worker_count),
-            )
-        return self._process_runtime
+        with self._lifecycle_lock:
+            self._require_active()
+            if self._process_runtime is None:
+                manager = create_sync_manager()
+                self._process_runtime = _ProcessRuntime(
+                    manager=manager,
+                    executor=ProcessPoolExecutor(max_workers=self._worker_count),
+                )
+            return self._process_runtime
+
+    def _require_active(self) -> None:
+        if self._shutdown:
+            raise RuntimeError("JobManager has been shut down.")
 
 
 def _normalize_job_type(value: str) -> str:
@@ -378,16 +431,15 @@ def _run_process_job(
         message: str,
         current_entity_id: str | None = None,
     ) -> None:
-        progress_queue.put(
-            {
-                "timestamp": datetime.now(UTC),
-                "job_id": job_id,
-                "completed_units": completed_units,
-                "total_units": total_units,
-                "message": message,
-                "current_entity_id": current_entity_id,
-            }
+        event = JobProgressEvent(
+            timestamp=datetime.now(UTC),
+            job_id=job_id,
+            completed_units=completed_units,
+            total_units=total_units,
+            message=message,
+            current_entity_id=current_entity_id,
         )
+        progress_queue.put(event.model_dump(mode="python"))
 
     try:
         return runner(token, _emit_progress, *args, **kwargs)
@@ -408,10 +460,10 @@ def _cancel_handle(handle: object) -> None:
 
 
 def _derive_status(record: _JobRecord) -> JobStatus:
-    if record.future.cancelled():
-        return JobStatus.CANCELLED
     if record.error_type is not None:
         return JobStatus.FAILED
+    if record.future.cancelled():
+        return JobStatus.CANCELLED
     if record.future.done():
         if _payload_is_cancelled(record.result_payload):
             return JobStatus.CANCELLED
@@ -435,6 +487,13 @@ def _serialize_result_payload(result: object) -> Mapping[str, object]:
     else:
         payload = {"value": result}
     return freeze_json_mapping(payload, field_name="result_payload")
+
+
+def _record_failure(record: _JobRecord, exc: Exception) -> None:
+    if record.error_type is not None:
+        return
+    record.error_type = type(exc).__name__
+    record.error_message = str(exc).strip() or "Job execution failed without an error message."
 
 
 __all__ = [
