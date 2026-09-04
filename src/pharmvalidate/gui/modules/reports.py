@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,11 +25,13 @@ class ReportExportModule(QWidget):
         parent: QWidget | None = None,
         *,
         application_service: ReportExportProtocol | None = None,
+        context_provider: Callable[[], tuple[object, str] | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("reportExportModule")
         self.setAccessibleName("Report exports")
         self._application = application_service
+        self._context_provider = context_provider
         self._status = QLabel("Choose a report format.", self)
         self._status.setObjectName("reportStatusMessage")
         self._provenance = QCheckBox("Include full provenance appendix", self)
@@ -39,9 +42,12 @@ class ReportExportModule(QWidget):
     def export_report(self, kind: str, destination: Path) -> Path | None:
         module = import_module("pharmvalidate.application.project_lifecycle")
         try:
+            context = self._active_context()
             command = module.ReportExportCommand(
                 kind=kind,
                 destination=destination,
+                project_id=context[0],
+                run_id=context[1],
                 include_full_provenance=self._provenance.isChecked(),
             )
             result = self._service().export(command)
@@ -53,6 +59,12 @@ class ReportExportModule(QWidget):
         self._status.setText(f"Exported {kind}: {result}")
         self.report_exported.emit(result)
         return result
+
+    def _active_context(self) -> tuple[object, str]:
+        context = None if self._context_provider is None else self._context_provider()
+        if context is None:
+            raise RuntimeError("No active project/run context is available.")
+        return context
 
     def request_destination(self, kind: str) -> None:
         self.export_destination_requested.emit(kind)

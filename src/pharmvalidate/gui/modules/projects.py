@@ -69,7 +69,7 @@ class ProjectManagerModule(QWidget):
         self._status = _label("projectStatusMessage", "Project status", self)
         self._history = _history_table(self)
         self._build_ui()
-        self._render_session(self._service().session)
+        self._render_session(None if application_service is None else application_service.session)
 
     def create_project(
         self,
@@ -84,6 +84,10 @@ class ProjectManagerModule(QWidget):
             "Project could not be created.",
             lambda: self._service().create_project(root, name=name, description=description),
         )
+
+    @property
+    def session(self) -> Any | None:
+        return self._service().session
 
     def open_project(self, root: Path) -> Any | None:
         if not self._prepare_switch():
@@ -107,6 +111,8 @@ class ProjectManagerModule(QWidget):
         *,
         input_artifact_ids: Sequence[str] = (),
     ) -> Any | None:
+        if not self.flush_autosave():
+            return None
         return self._perform(
             "Portable copy could not be saved.",
             lambda: self._service().save_portable_copy(
@@ -119,6 +125,10 @@ class ProjectManagerModule(QWidget):
         selected = source_run_id or self._selected_run_id()
         if selected is None:
             return self._reject(ValueError(), "Select a run to duplicate.")
+        if not self.flush_autosave():
+            return None
+        if not self._session_has_run(selected):
+            return self._reject(ValueError(), "The selected run is no longer in the project.")
         return self._perform(
             "Analysis could not be duplicated.",
             lambda: self._service().duplicate_analysis(selected),
@@ -128,6 +138,10 @@ class ProjectManagerModule(QWidget):
         selected = run_id or self._selected_run_id()
         if selected is None:
             return self._reject(ValueError(), "Select a run to resume.")
+        if not self.flush_autosave():
+            return None
+        if not self._session_has_run(selected):
+            return self._reject(ValueError(), "The selected run is no longer in the project.")
         result = self._perform(
             "Interrupted job could not be resumed.",
             lambda: self._service().resume_interrupted_job(selected),
@@ -148,6 +162,16 @@ class ProjectManagerModule(QWidget):
         self._pending = (_session_token(session), manifest)
         self._timer.start()
         self._status.setText("Project changes pending autosave.")
+
+    def active_context(self) -> tuple[object, str] | None:
+        session = self._service().session
+        if session is None or not session.manifest.run_ids:
+            return None
+        selected = self._selected_run_id()
+        if selected is None:
+            configured = session.manifest.settings.get("selected_run_id")
+            selected = configured if configured in session.manifest.run_ids else None
+        return session.manifest.metadata.project_id, selected or session.manifest.run_ids[-1]
 
     def flush_autosave(self) -> bool:
         pending = self._pending
@@ -218,6 +242,10 @@ class ProjectManagerModule(QWidget):
         row = self._history.currentRow()
         item = self._history.item(row, 0) if row >= 0 else None
         return None if item is None else item.text()
+
+    def _session_has_run(self, run_id: str) -> bool:
+        session = self._service().session
+        return session is not None and run_id in session.manifest.run_ids
 
     def _service(self) -> ProjectLifecycleProtocol:
         if self._application is None:

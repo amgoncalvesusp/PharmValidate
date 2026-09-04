@@ -6,7 +6,7 @@ import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import field_validator
@@ -21,19 +21,39 @@ from pharmvalidate.projects import (
     create_project_bundle,
     validate_relative_locator,
 )
-from pharmvalidate.reports import (
-    MethodsTextProject,
-    ReportModel,
-    WorkbookAnalysis,
-    export_full_analysis_workbook,
-    export_html_report,
-    export_pdf_report,
-    generate_methods_text,
-)
-from pharmvalidate.reports.html import write_report_bytes
+
+if TYPE_CHECKING:
+    from pharmvalidate.application.commands import ConformerBatchCommand
+    from pharmvalidate.reports import MethodsTextProject, ReportModel, WorkbookAnalysis
 
 INVENTOR_NAME = "Adriano Marques Gonçalves"
 INVENTOR_AFFILIATION = "UNIARA"
+_EVIDENCE_KEYS = frozenset(
+    {
+        "artifact",
+        "artifacts",
+        "evidence",
+        "output",
+        "outputs",
+        "provenance",
+        "result",
+        "results",
+        "warning",
+        "warnings",
+    }
+)
+_EVIDENCE_SUFFIXES = (
+    "_artifact",
+    "_artifacts",
+    "_evidence",
+    "_output_file",
+    "_output_files",
+    "_provenance",
+    "_result",
+    "_results",
+    "_warning",
+    "_warnings",
+)
 
 ReportExportKind = Literal["pdf", "html", "workbook", "methods"]
 
@@ -67,22 +87,43 @@ class SaveProjectStateCommand(FrozenDomainModel):
 
 @dataclass(frozen=True, slots=True)
 class ReportExportInputs:
+    project_id: UUID
+    run_id: str
     report: ReportModel | None
     workbook: ProjectManifest | WorkbookAnalysis | None
     methods: MethodsTextProject | None
+
+    def __post_init__(self) -> None:
+        if not self.run_id.strip():
+            raise ValueError("run_id must not be empty.")
+        manifest = _workbook_manifest(self.workbook)
+        if manifest is not None and (
+            manifest.metadata.project_id != self.project_id or self.run_id not in manifest.run_ids
+        ):
+            raise ValueError("Workbook evidence does not match its declared project/run context.")
 
 
 class ReportExportCommand(FrozenDomainModel):
     kind: ReportExportKind
     destination: Path
+    project_id: UUID
+    run_id: str
     include_full_provenance: bool = True
+
+    @field_validator("run_id")
+    @classmethod
+    def _nonempty_run_id(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("run_id must not be empty.")
+        return normalized
 
 
 class ProjectLifecycleService:
     def __init__(self, *, job_resumer: InterruptedJobResumer | None = None) -> None:
         self._store: ProjectStore | None = None
         self._session: ProjectSession | None = None
-        self._job_resumer = job_resumer
+        self._job_resumer = job_resumer or ProjectCheckpointJobResumer()
 
     @property
     def session(self) -> ProjectSession | None:
@@ -158,10 +199,11 @@ class ProjectLifecycleService:
             raise ProjectLifecycleError(f"Unknown run ID '{source_run_id}'.")
         settings = manifest.model_dump(mode="python", round_trip=True)["settings"]
         configurations = _run_configurations(settings)
-        if source_run_id not in configurations:
-            raise ProjectLifecycleError("The selected run has no scientific configuration.")
+        scientific = _configuration_for_run(settings, configurations, source_run_id)
         new_run_id = _new_run_id(manifest.run_ids)
-        duplicated = _duplicate_settings(settings, configurations, source_run_id, new_run_id)
+        duplicated = _duplicate_settings(
+            settings, configurations, source_run_id, new_run_id, scientific
+        )
         updated = manifest.model_copy(
             update={"settings": duplicated, "run_ids": (*manifest.run_ids, new_run_id)}
         )
@@ -176,8 +218,6 @@ class ProjectLifecycleService:
         _store, active = self._require_active()
         if run_id not in active.manifest.run_ids:
             raise ProjectLifecycleError(f"Unknown run ID '{run_id}'.")
-        if self._job_resumer is None:
-            raise ProjectLifecycleError("No resumable job service is configured.")
         try:
             return self._job_resumer.resume(active.root, run_id)
         except Exception as exc:
@@ -198,7 +238,15 @@ class ReportExportService:
     def __init__(self, inputs: ReportExportInputs) -> None:
         self._inputs = inputs
 
+    @property
+    def inputs(self) -> ReportExportInputs:
+        return self._inputs
+
     def export(self, command: ReportExportCommand) -> Path:
+        if command.project_id != self._inputs.project_id or command.run_id != self._inputs.run_id:
+            raise ProjectLifecycleError(
+                "Report export context does not match the validated project/run evidence."
+            )
         try:
             return self._dispatch(command)
         except ProjectLifecycleError:
@@ -207,6 +255,12 @@ class ReportExportService:
             raise _operation_error("Report could not be exported", exc) from exc
 
     def _dispatch(self, command: ReportExportCommand) -> Path:
+        from pharmvalidate.reports import (
+            export_full_analysis_workbook,
+            export_html_report,
+            export_pdf_report,
+        )
+
         if command.kind == "pdf":
             report = _required(self._inputs.report, "PDF report")
             return export_pdf_report(
@@ -228,6 +282,27 @@ class ReportExportService:
         return _export_methods(methods, command.destination)
 
 
+class ProjectCheckpointJobResumer:
+    """Resume a validated persisted conformer command through the existing job service."""
+
+    def __init__(self) -> None:
+        self._jobs = None
+
+    def resume(self, project_root: Path, run_id: str) -> str:
+        descriptor = _resume_descriptor(ProjectStore.open(project_root).manifest, run_id)
+        from pharmvalidate.application.commands import ConformerBatchCommand
+        from pharmvalidate.application.services import ConformerJobService
+
+        try:
+            command = ConformerBatchCommand.model_validate(descriptor)
+        except Exception as exc:
+            raise ProjectLifecycleError("Persisted resume descriptor is invalid.") from exc
+        _validate_resume_command(command, project_root, run_id)
+        if self._jobs is None:
+            self._jobs = ConformerJobService()
+        return self._jobs.resume(command)
+
+
 def _require_same_project(command: SaveProjectStateCommand, active: ProjectSession) -> None:
     requested = _safe_project_root(command.project_root, must_exist=True)
     if requested != active.root or command.project_id != active.manifest.metadata.project_id:
@@ -245,8 +320,10 @@ def _run_configurations(settings: object) -> Mapping[str, object]:
     if not isinstance(settings, Mapping):
         raise ProjectLifecycleError("Project settings are invalid.")
     value = settings.get("run_configurations")
+    if value is None:
+        return {}
     if not isinstance(value, Mapping):
-        raise ProjectLifecycleError("Project has no run configuration history.")
+        raise ProjectLifecycleError("Project run configuration history is invalid.")
     if not all(isinstance(key, str) for key in value):
         raise ProjectLifecycleError("Run configuration keys are invalid.")
     return value
@@ -257,14 +334,92 @@ def _duplicate_settings(
     configurations: Mapping[str, object],
     source_run_id: str,
     new_run_id: str,
+    scientific: Mapping[str, object],
 ) -> dict[str, object]:
     payload = {key: value for key, value in settings.items()}
     payload["run_configurations"] = {
         **{key: value for key, value in configurations.items()},
-        new_run_id: configurations[source_run_id],
+        **({source_run_id: scientific} if source_run_id not in configurations else {}),
+        new_run_id: scientific,
     }
     payload["selected_run_id"] = new_run_id
     return payload
+
+
+def _configuration_for_run(
+    settings: Mapping[str, object],
+    configurations: Mapping[str, object],
+    source_run_id: str,
+) -> Mapping[str, object]:
+    if source_run_id in configurations:
+        return _scientific_configuration(configurations[source_run_id])
+    canonical = {
+        key: value
+        for key, value in settings.items()
+        if key not in {"run_configurations", "selected_run_id"}
+    }
+    return _scientific_configuration(canonical)
+
+
+def _scientific_configuration(value: object) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise ProjectLifecycleError("Scientific run configuration must be a JSON object.")
+    filtered = _strip_evidence(value)
+    if not isinstance(filtered, Mapping) or not filtered:
+        raise ProjectLifecycleError(
+            "The selected run has no evidence-free scientific configuration."
+        )
+    return filtered
+
+
+def _strip_evidence(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_evidence(item)
+            for key, item in value.items()
+            if isinstance(key, str) and not _is_evidence_key(key)
+        }
+    if isinstance(value, tuple | list):
+        return tuple(_strip_evidence(item) for item in value)
+    return value
+
+
+def _is_evidence_key(value: str) -> bool:
+    normalized = value.strip().casefold()
+    return normalized in _EVIDENCE_KEYS or normalized.endswith(_EVIDENCE_SUFFIXES)
+
+
+def _resume_descriptor(manifest: ProjectManifest, run_id: str) -> Mapping[str, object]:
+    jobs = manifest.settings.get("interrupted_jobs")
+    if not isinstance(jobs, Mapping):
+        raise ProjectLifecycleError("Project has no persisted interrupted-job descriptor.")
+    item = jobs.get(run_id)
+    if not isinstance(item, Mapping) or item.get("kind") != "conformer_batch":
+        raise ProjectLifecycleError("Run has no supported interrupted-job descriptor.")
+    command = item.get("command")
+    if not isinstance(command, Mapping):
+        raise ProjectLifecycleError("Persisted resume descriptor has no command payload.")
+    return command
+
+
+def _validate_resume_command(
+    command: ConformerBatchCommand,
+    project_root: Path,
+    run_id: str,
+) -> None:
+    if command.run_id != run_id or Path(command.project_root).resolve() != project_root.resolve():
+        raise ProjectLifecycleError("Persisted resume descriptor targets another project or run.")
+    checkpoint = project_root / Path(*command.checkpoint_locator.split("/"))
+    _reject_link_like_chain(checkpoint, must_exist=True)
+    if not checkpoint.is_file():
+        raise ProjectLifecycleError("Interrupted-job checkpoint is unavailable.")
+
+
+def _workbook_manifest(value: object) -> ProjectManifest | None:
+    if isinstance(value, ProjectManifest):
+        return value
+    project = getattr(value, "project", None)
+    return project if isinstance(project, ProjectManifest) else None
 
 
 def _new_run_id(existing: tuple[str, ...]) -> str:
@@ -297,6 +452,7 @@ def _safe_bundle_destination(value: Path) -> tuple[Path, Path, tuple[int, int]]:
     except ValueError as exc:
         raise ProjectLifecycleError("Portable copy file name is not portable.") from exc
     parent = requested.parent if requested.parent != Path("") else Path(".")
+    _reject_link_like_chain(parent, must_exist=False)
     parent.mkdir(parents=True, exist_ok=True)
     _reject_link_like_chain(parent, must_exist=True)
     resolved_parent = parent.resolve(strict=True)
@@ -371,6 +527,9 @@ def _is_reparse(metadata: os.stat_result) -> bool:
 
 
 def _export_methods(project: MethodsTextProject, destination: Path) -> Path:
+    from pharmvalidate.reports import generate_methods_text
+    from pharmvalidate.reports.html import write_report_bytes
+
     suffix = Path(destination).suffix.casefold()
     if suffix == ".md":
         output_format = "markdown"

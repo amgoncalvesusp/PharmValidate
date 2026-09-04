@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from typing import cast
+from pathlib import Path
+from typing import Protocol, cast
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
+    QFileDialog,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -19,6 +22,16 @@ from .modules.reports import ReportExportModule, ReportExportProtocol
 from .workspace import NavigationDestination, WorkflowModulePlanningService, Workspace
 
 
+class LifecycleDialogProvider(Protocol):
+    def create_project(self) -> tuple[Path, str, str | None] | None: ...
+
+    def open_project(self) -> Path | None: ...
+
+    def portable_copy(self) -> Path | None: ...
+
+    def report_destination(self, kind: str) -> Path | None: ...
+
+
 class MainWindow(QMainWindow):
     navigation_requested = Signal(object)
     tool_launch_requested = Signal(object)
@@ -29,6 +42,7 @@ class MainWindow(QMainWindow):
         service: WorkflowModulePlanningService,
         project_service: ProjectLifecycleProtocol | None = None,
         report_service: ReportExportProtocol | None = None,
+        dialog_provider: LifecycleDialogProvider | None = None,
     ) -> None:
         super().__init__()
         self.setObjectName("mainWindow")
@@ -39,7 +53,12 @@ class MainWindow(QMainWindow):
         self.workspace = Workspace(service=service, parent=self)
         self.setCentralWidget(self.workspace)
         self.project_manager = ProjectManagerModule(self, application_service=project_service)
-        self.report_exporter = ReportExportModule(self, application_service=report_service)
+        self.report_exporter = ReportExportModule(
+            self,
+            application_service=report_service,
+            context_provider=self.project_manager.active_context,
+        )
+        self._dialog_provider = dialog_provider or _QtLifecycleDialogs(self)
         self._build_lifecycle_docks()
         self._actions = self._create_actions()
         self._build_menus()
@@ -220,6 +239,12 @@ class MainWindow(QMainWindow):
         self.workspace.tool_launch_requested.connect(self.tool_launch_requested.emit)
         self.workspace.status_changed.connect(self.set_status)
         self.workspace.application_error.connect(self.set_status)
+        self.project_manager.operation_failed.connect(self.set_status)
+        self.report_exporter.operation_failed.connect(self.set_status)
+        self.project_manager.create_destination_requested.connect(self._create_from_dialog)
+        self.project_manager.open_destination_requested.connect(self._open_from_dialog)
+        self.project_manager.portable_copy_destination_requested.connect(self._portable_from_dialog)
+        self.report_exporter.export_destination_requested.connect(self._report_from_dialog)
 
     def _project_navigation_requested(self, intent: object) -> None:
         destination = getattr(intent, "destination", None)
@@ -227,6 +252,31 @@ class MainWindow(QMainWindow):
             self.project_manager.create_destination_requested.emit()
         elif destination == "open_project":
             self.project_manager.open_destination_requested.emit()
+
+    def _create_from_dialog(self) -> None:
+        request = self._dialog_provider.create_project()
+        if request is None:
+            return
+        root, name, description = request
+        self.project_manager.create_project(root, name=name, description=description)
+
+    def _open_from_dialog(self) -> None:
+        root = self._dialog_provider.open_project()
+        if root is not None:
+            self.project_manager.open_project(root)
+
+    def _portable_from_dialog(self) -> None:
+        destination = self._dialog_provider.portable_copy()
+        session = self.project_manager.session
+        if destination is None or session is None:
+            return
+        artifact_ids = tuple(item.artifact_id for item in session.manifest.artifacts)
+        self.project_manager.save_portable_copy(destination, input_artifact_ids=artifact_ids)
+
+    def _report_from_dialog(self, kind: str) -> None:
+        destination = self._dialog_provider.report_destination(kind)
+        if destination is not None:
+            self.report_exporter.export_report(kind, destination)
 
     def _request_navigation(self, destination: str) -> None:
         self.workspace.request_navigation(_as_destination(destination))
@@ -263,4 +313,56 @@ def _action(
     return action
 
 
-__all__ = ["MainWindow"]
+class _QtLifecycleDialogs:
+    def __init__(self, parent: QMainWindow) -> None:
+        self._parent = parent
+
+    def create_project(self) -> tuple[Path, str, str | None] | None:
+        if _headless_platform():
+            return None
+        selected = QFileDialog.getExistingDirectory(
+            self._parent, "Choose a new PharmValidate project directory"
+        )
+        if not selected:
+            return None
+        name, accepted = QInputDialog.getText(self._parent, "Project name", "Name")
+        if not accepted or not name.strip():
+            return None
+        return Path(selected), name, None
+
+    def open_project(self) -> Path | None:
+        if _headless_platform():
+            return None
+        selected = QFileDialog.getExistingDirectory(self._parent, "Open a PharmValidate project")
+        return Path(selected) if selected else None
+
+    def portable_copy(self) -> Path | None:
+        if _headless_platform():
+            return None
+        selected, _filter = QFileDialog.getSaveFileName(
+            self._parent,
+            "Save Portable Copy/Bundle",
+            filter="PharmValidate bundles (*.zip)",
+        )
+        return Path(selected) if selected else None
+
+    def report_destination(self, kind: str) -> Path | None:
+        if _headless_platform():
+            return None
+        filters = {
+            "pdf": "PDF reports (*.pdf)",
+            "html": "HTML reports (*.html)",
+            "workbook": "Excel workbooks (*.xlsx)",
+            "methods": "Methods text (*.md *.txt)",
+        }
+        selected, _filter = QFileDialog.getSaveFileName(
+            self._parent, "Export report", filter=filters[kind]
+        )
+        return Path(selected) if selected else None
+
+
+def _headless_platform() -> bool:
+    return QGuiApplication.platformName().casefold() == "offscreen"
+
+
+__all__ = ["LifecycleDialogProvider", "MainWindow"]
