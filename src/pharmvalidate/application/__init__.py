@@ -98,6 +98,18 @@ if TYPE_CHECKING:
         build_plot_specification,
         generate_axis_ticks,
     )
+    from .project_lifecycle import (
+        INVENTOR_AFFILIATION,
+        INVENTOR_NAME,
+        ProjectLifecycleError,
+        ProjectLifecycleService,
+        ProjectSession,
+        ReportExportCommand,
+        ReportExportInputs,
+        ReportExportKind,
+        ReportExportService,
+        SaveProjectStateCommand,
+    )
     from .validation_workspace import (
         GROUP_TITLES,
         HitStatusClassificationCommand,
@@ -173,14 +185,22 @@ __all__ = [
     "PlotPreviewCommand",
     "PlotPreviewOutcome",
     "PlotSource",
+    "ProjectLifecycleError",
+    "ProjectLifecycleService",
+    "ProjectSession",
     "RocAnalysisCommand",
     "RocAnalysisOutcome",
+    "ReportExportCommand",
+    "ReportExportInputs",
+    "ReportExportKind",
+    "ReportExportService",
     "RunRecipeCommand",
     "RunRecipeResult",
     "ThresholdSelectionCommand",
     "ValidationPanelView",
     "ValidationWorkspaceCommand",
     "ValidationWorkspacePresentation",
+    "SaveProjectStateCommand",
     "WorkflowDependencyError",
     "WorkflowModuleCommand",
     "WorkflowModuleResult",
@@ -217,6 +237,8 @@ __all__ = [
     "run_workflow_module",
     "select_workspace_threshold",
     "supported_workflow_modules",
+    "INVENTOR_AFFILIATION",
+    "INVENTOR_NAME",
 ]
 
 
@@ -251,8 +273,25 @@ _PLOT_EDITOR_EXPORTS = {
     "generate_axis_ticks",
 }
 
+_PROJECT_LIFECYCLE_EXPORTS = {
+    "INVENTOR_AFFILIATION",
+    "INVENTOR_NAME",
+    "ProjectLifecycleError",
+    "ProjectLifecycleService",
+    "ProjectSession",
+    "ReportExportCommand",
+    "ReportExportInputs",
+    "ReportExportKind",
+    "ReportExportService",
+    "SaveProjectStateCommand",
+}
+
 
 def __getattr__(name: str) -> object:
+    if name in _PROJECT_LIFECYCLE_EXPORTS:
+        from . import project_lifecycle
+
+        return getattr(project_lifecycle, name)
     if name in _PLOT_EDITOR_EXPORTS:
         from . import plot_editor
 
