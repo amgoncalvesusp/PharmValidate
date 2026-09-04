@@ -263,6 +263,13 @@ class PlotSpecification(RevalidatedFrozenModel):
             raise ValueError("Figure dimensions must each be at least 0.25 inch.")
         if max(width_inches, height_inches) > 40:
             raise ValueError("Figure dimensions must each be at most 40 inches.")
+        if self.export_format in {ExportFormat.PNG, ExportFormat.TIFF}:
+            width_pixels = width_inches * self.dpi
+            height_pixels = height_inches * self.dpi
+            if max(width_pixels, height_pixels) > 50_000:
+                raise ValueError("Raster dimensions cannot exceed 50,000 pixels per side.")
+            if width_pixels * height_pixels > 100_000_000:
+                raise ValueError("Raster exports cannot exceed 100 million pixels.")
         return self
 
     @property
