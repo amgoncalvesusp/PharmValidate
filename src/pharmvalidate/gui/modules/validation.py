@@ -117,10 +117,7 @@ class ValidationWorkspaceModule(QWidget):
         index = self._mode.findData(result.mode.value)
         if index >= 0:
             self._mode.setCurrentIndex(index)
-        self._render_classification(result.metrics)
-        self._labels["threshold"].setText(
-            f"Selected threshold: {_display_number(result.threshold)} ({result.mode.value})"
-        )
+        self._render_threshold_result(result)
         self._labels["status"].setText("Threshold and confusion metrics updated.")
         self.threshold_updated.emit(result)
         return True
@@ -211,6 +208,8 @@ class ValidationWorkspaceModule(QWidget):
         self._labels["guidance"].setText(presentation.ranking_guidance)
         self._render_metric_labels(panels)
         self._render_classification(presentation.classification_metrics)
+        if self._threshold_result is not None:
+            self._render_threshold_result(self._threshold_result)
         self._render_quality(panels[4])
         self._render_robustness(panels[5])
         self._render_limitations(presentation.limitations)
@@ -240,6 +239,12 @@ class ValidationWorkspaceModule(QWidget):
         value = "not applicable" if threshold is None else _display_number(threshold)
         self._labels["threshold"].setText(f"Selected threshold: {value} ({source})")
         _fill_table(self._confusion, _confusion_values(metrics))
+
+    def _render_threshold_result(self, result: Any) -> None:
+        self._render_classification(result.metrics)
+        self._labels["threshold"].setText(
+            f"Selected threshold: {_display_number(result.threshold)} ({result.mode.value})"
+        )
 
     def _render_quality(self, panel: Any) -> None:
         if len(panel.values) == 1:

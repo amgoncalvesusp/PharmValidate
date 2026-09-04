@@ -173,6 +173,29 @@ def test_workspace_renders_six_exact_groups_and_canonical_values(qapp: QApplicat
     _dispose(widget, qapp)
 
 
+@pytest.mark.parametrize("mode", [ThresholdMode.YOUDEN_J, ThresholdMode.MAX_F1])
+def test_precomputed_threshold_shows_canonical_mode_on_initial_render(
+    qapp: QApplication,
+    mode: ThresholdMode,
+) -> None:
+    input_data = _input([1, 1, 0, 0], [0.9, 0.8, 0.3, 0.1])
+    roc = run_roc_analysis(input_data)
+    widget = ValidationWorkspaceModule()
+
+    assert widget.show_validation(
+        ValidationWorkspaceCommand(
+            input_data=input_data,
+            roc_result=roc,
+            threshold_result=select_threshold(roc, mode),
+        )
+    )
+
+    threshold_label = _label(widget, "validationSelectedThreshold").text()
+    assert mode.value in threshold_label
+    assert "score_threshold" not in threshold_label
+    _dispose(widget, qapp)
+
+
 @pytest.mark.parametrize(
     ("direction", "scores", "expected"),
     [
@@ -411,6 +434,7 @@ def test_binary_only_disables_ranking_but_keeps_hit_status_classification_and_ex
     assert _metrics(widget)["FN"] == "1"
     limitations = _label(widget, "validationLimitations").text().lower()
     assert "missing_failed" in limitations and "p-002" in limitations
+    assert "not applicable (hit_status)" in _label(widget, "validationSelectedThreshold").text()
     _dispose(widget, qapp)
 
 
