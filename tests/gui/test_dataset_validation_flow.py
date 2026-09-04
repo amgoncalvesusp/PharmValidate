@@ -183,7 +183,7 @@ def test_dataset_dashboard_traces_every_row_and_reports_canonical_problems() -> 
     assert view.class_ratio == 1.0
     assert view.duplicate_count == 2
     assert view.conflict_count == 2
-    assert view.missing_value_count == 2
+    assert view.missing_value_count == 1
     assert [item.source_row_number for item in view.rows] == [2, 3, 4, 5]
     row_two = view.rows[0]
     assert row_two.disposition == "excluded"
@@ -233,9 +233,12 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
     tmp_path: Path,
 ) -> None:
     imported = _generic_import(tmp_path)
+    project_root = tmp_path / "project"
     command = DataQualityGateCommand(
         dataset_audit=_warning_dataset(),
         pharmacophore_import=imported,
+        project_root=str(project_root),
+        run_id="run-warning-review",
     )
     gate = build_data_quality_gate(command)
 
@@ -248,7 +251,7 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
             gate_command=command,
             expected_input_digest=gate.input_digest,
             warning_ids=gate.warning_ids,
-            project_root=str(tmp_path / "project"),
+            project_root=str(project_root),
             run_id="run-warning-review",
             reviewed_by="Adriano Marques Gonçalves (UNIARA)",
         )
@@ -260,19 +263,41 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
     assert reviewed.review.warning_ids == gate.warning_ids
     with pytest.raises(Exception):
         reviewed.review.warning_ids = ()  # type: ignore[misc]
-    entries = AuditLog(tmp_path / "project").read_entries()
-    assert len(entries) == len(gate.warning_ids)
-    assert {item.action_code for item in entries} == {"warning.reviewed"}
-    assert {item.warning_id for item in entries} == set(gate.warning_ids)
-    assert all(gate.input_digest in item.summary for item in entries)
+    entries = AuditLog(project_root).read_entries()
+    assert len(entries) == 1
+    assert entries[0].action_code == "warning.reviewed"
+    assert entries[0].warning_ids == gate.warning_ids
+    assert entries[0].input_digest == gate.input_digest
+    assert entries[0].reviewed_by == "Adriano Marques Gonçalves (UNIARA)"
+
+    rebuilt = build_data_quality_gate(command)
+    assert rebuilt.can_proceed
+    assert rebuilt.review == reviewed.review
+    assert (
+        review_data_quality_warnings(
+            DataQualityWarningReviewCommand(
+                gate_command=command,
+                expected_input_digest=gate.input_digest,
+                warning_ids=gate.warning_ids,
+                project_root=str(project_root),
+                run_id="run-warning-review",
+                reviewed_by="Ignored repeat reviewer",
+            )
+        ).review
+        == reviewed.review
+    )
+    assert len(AuditLog(project_root).read_entries()) == 1
 
     changed_command = DataQualityGateCommand(
         dataset_audit=_warning_dataset(include_extra_decoy=True),
         pharmacophore_import=imported,
+        project_root=str(project_root),
+        run_id="run-warning-review",
     )
     changed = build_data_quality_gate(changed_command)
     assert changed.input_digest != gate.input_digest
     assert changed.review is None
+    assert changed.review_is_stale
     assert not changed.can_proceed
     with pytest.raises(ValueError, match="stale"):
         review_data_quality_warnings(
@@ -280,12 +305,63 @@ def test_warning_review_is_explicit_audited_immutable_and_stale_after_input_chan
                 gate_command=changed_command,
                 expected_input_digest=gate.input_digest,
                 warning_ids=gate.warning_ids,
-                project_root=str(tmp_path / "project"),
+                project_root=str(project_root),
                 run_id="stale-review",
                 reviewed_by="Reviewer",
             )
         )
-    assert len(AuditLog(tmp_path / "project").read_entries()) == len(gate.warning_ids)
+    assert len(AuditLog(project_root).read_entries()) == 1
+
+
+def test_unstructured_or_unrelated_review_records_never_authorize_gate(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    command = DataQualityGateCommand(
+        dataset_audit=_warning_dataset(),
+        project_root=str(project_root),
+        run_id="run-warning-review",
+    )
+    gate = build_data_quality_gate(command)
+    AuditLog(project_root).append(
+        action_code="warning.reviewed",
+        run_id="run-warning-review",
+        warning_id=gate.warning_ids[0],
+        summary=f"Fabricated-looking review for {gate.input_digest}",
+    )
+    AuditLog(project_root).mark_warning_set_reviewed(
+        input_digest="0" * 64,
+        warning_ids=gate.warning_ids,
+        reviewed_by="Reviewer",
+        run_id="unrelated-run",
+    )
+
+    rebuilt = build_data_quality_gate(command)
+
+    assert not rebuilt.can_proceed
+    assert rebuilt.review is None
+    assert not rebuilt.review_is_stale
+
+
+def test_review_context_must_match_the_gate_audit_context(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    command = DataQualityGateCommand(
+        dataset_audit=_warning_dataset(),
+        project_root=str(project_root),
+        run_id="expected-run",
+    )
+    gate = build_data_quality_gate(command)
+
+    with pytest.raises(ValueError, match="context"):
+        review_data_quality_warnings(
+            DataQualityWarningReviewCommand(
+                gate_command=command,
+                expected_input_digest=gate.input_digest,
+                warning_ids=gate.warning_ids,
+                project_root=str(tmp_path / "other-project"),
+                run_id="different-run",
+                reviewed_by="Reviewer",
+            )
+        )
+    assert not (tmp_path / "other-project" / "audit.ndjson").exists()
 
 
 def test_warning_review_rejects_unknown_ids_and_append_failure_never_unlocks(
@@ -310,7 +386,7 @@ def test_warning_review_rejects_unknown_ids_and_append_failure_never_unlocks(
         def __init__(self, _root: Path) -> None:
             pass
 
-        def mark_warning_reviewed(self, **_kwargs: object) -> None:
+        def mark_warning_set_reviewed(self, **_kwargs: object) -> None:
             raise OSError("disk full")
 
     monkeypatch.setattr("pharmvalidate.application.data_quality.AuditLog", _FailingAudit)

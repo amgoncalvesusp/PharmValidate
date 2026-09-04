@@ -1,4 +1,4 @@
-from .audit_log import AUDIT_LOG_FILENAME, AuditEntry, AuditLog, AuditLogError
+from .audit_log import AUDIT_LOG_FILENAME, AuditEntry, AuditLog, AuditLogError, WarningSetReview
 from .bundles import (
     BUNDLE_MANIFEST_FILENAME,
     BUNDLE_SCHEMA_VERSION,
@@ -40,6 +40,7 @@ __all__ = [
     "AuditEntry",
     "AuditLog",
     "AuditLogError",
+    "WarningSetReview",
     "Migration",
     "ImportedProjectBundle",
     "ProjectBundle",

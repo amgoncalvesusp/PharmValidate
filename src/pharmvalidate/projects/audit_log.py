@@ -5,10 +5,11 @@ import os
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
-from pydantic import Field, field_serializer, field_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 
 from pharmvalidate.domain.ids import FrozenDomainModel
 
@@ -16,10 +17,41 @@ from .schema import validate_relative_locator
 
 AUDIT_LOG_FILENAME = "audit.ndjson"
 _ACTION_CODE = re.compile(r"^[a-z][a-z0-9_.-]*$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class AuditLogError(RuntimeError):
     pass
+
+
+class WarningSetReview(FrozenDomainModel):
+    input_digest: str
+    warning_ids: tuple[str, ...]
+    reviewed_by: str
+    run_id: str
+
+    @field_validator("input_digest")
+    @classmethod
+    def _digest(cls, value: str) -> str:
+        normalized = value.lower()
+        if not _SHA256.fullmatch(normalized):
+            raise ValueError("input_digest must be a lowercase SHA-256 digest.")
+        return normalized
+
+    @field_validator("warning_ids")
+    @classmethod
+    def _warning_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value or tuple(sorted(set(value))) != value:
+            raise ValueError("warning_ids must be nonempty, sorted, and unique.")
+        return value
+
+    @field_validator("reviewed_by", "run_id")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Review metadata must not be blank.")
+        return normalized
 
 
 class AuditEntry(FrozenDomainModel):
@@ -29,6 +61,10 @@ class AuditEntry(FrozenDomainModel):
     summary: str
     related_artifact: str | None = None
     warning_id: str | None = None
+    input_digest: str | None = None
+    warning_ids: tuple[str, ...] = ()
+    warning_set_digest: str | None = None
+    reviewed_by: str | None = None
 
     @field_validator("timestamp")
     @classmethod
@@ -71,6 +107,44 @@ class AuditEntry(FrozenDomainModel):
             raise ValueError("warning_id must not be empty.")
         return normalized
 
+    @field_validator("input_digest", "warning_set_digest")
+    @classmethod
+    def _validate_digest(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.lower()
+        if not _SHA256.fullmatch(normalized):
+            raise ValueError("Review digests must be lowercase SHA-256 digests.")
+        return normalized
+
+    @field_validator("warning_ids")
+    @classmethod
+    def _validate_warning_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if tuple(sorted(set(value))) != value or any(not item.strip() for item in value):
+            raise ValueError("warning_ids must be sorted, unique, and nonblank.")
+        return value
+
+    @field_validator("reviewed_by")
+    @classmethod
+    def _validate_reviewer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("reviewed_by must not be blank.")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_warning_set_review(self) -> AuditEntry:
+        fields = (self.input_digest, self.warning_set_digest, self.reviewed_by)
+        if not any(fields) and not self.warning_ids:
+            return self
+        if not all(fields) or not self.warning_ids or self.action_code != "warning.reviewed":
+            raise ValueError("Structured warning reviews require complete review metadata.")
+        if self.warning_set_digest != _warning_set_digest(self.warning_ids):
+            raise ValueError("warning_set_digest must match warning_ids.")
+        return self
+
     @field_serializer("timestamp")
     def _serialize_timestamp(self, value: datetime) -> str:
         return value.isoformat().replace("+00:00", "Z")
@@ -89,6 +163,10 @@ class AuditLog:
         summary: str,
         related_artifact: str | None = None,
         warning_id: str | None = None,
+        input_digest: str | None = None,
+        warning_ids: tuple[str, ...] = (),
+        warning_set_digest: str | None = None,
+        reviewed_by: str | None = None,
     ) -> AuditEntry:
         self._reject_symlink_path()
         self._validate_existing_history()
@@ -98,6 +176,10 @@ class AuditLog:
             summary=summary,
             related_artifact=related_artifact,
             warning_id=warning_id,
+            input_digest=input_digest,
+            warning_ids=warning_ids,
+            warning_set_digest=warning_set_digest,
+            reviewed_by=reviewed_by,
         )
         payload = (
             json.dumps(
@@ -133,6 +215,50 @@ class AuditLog:
             warning_id=warning_id,
         )
 
+    def mark_warning_set_reviewed(
+        self,
+        *,
+        input_digest: str,
+        warning_ids: tuple[str, ...],
+        reviewed_by: str,
+        run_id: str,
+    ) -> AuditEntry:
+        stable_ids = tuple(sorted(set(warning_ids)))
+        warning_set_digest = _warning_set_digest(stable_ids)
+        return self.append(
+            action_code="warning.reviewed",
+            run_id=run_id,
+            summary=f"Data quality warning set {warning_set_digest} reviewed by {reviewed_by}.",
+            input_digest=input_digest,
+            warning_ids=stable_ids,
+            warning_set_digest=warning_set_digest,
+            reviewed_by=reviewed_by,
+        )
+
+    def warning_set_review_state(
+        self,
+        *,
+        input_digest: str,
+        warning_ids: tuple[str, ...],
+        run_id: str,
+    ) -> tuple[AuditEntry | None, bool]:
+        structured = tuple(
+            entry
+            for entry in self.read_entries()
+            if entry.action_code == "warning.reviewed"
+            and entry.run_id == run_id
+            and entry.input_digest is not None
+        )
+        matching = next(
+            (
+                entry
+                for entry in reversed(structured)
+                if entry.input_digest == input_digest and entry.warning_ids == warning_ids
+            ),
+            None,
+        )
+        return matching, bool(structured and matching is None)
+
     def read_entries(self) -> tuple[AuditEntry, ...]:
         self._reject_symlink_path()
         if not self.path.exists():
@@ -165,6 +291,11 @@ def _parse_history(payload: bytes) -> tuple[AuditEntry, ...]:
     return tuple(_parse_entry(line, line_number=index) for index, line in enumerate(lines, 1))
 
 
+def _warning_set_digest(warning_ids: tuple[str, ...]) -> str:
+    encoded = json.dumps(warning_ids, separators=(",", ":")).encode("utf-8")
+    return sha256(b"pharmvalidate.warning-set\0" + encoded).hexdigest()
+
+
 def _parse_entry(line: str, *, line_number: int) -> AuditEntry:
     if not line:
         raise ValueError(f"empty audit entry at line {line_number}")
@@ -190,4 +321,10 @@ def _parse_entry(line: str, *, line_number: int) -> AuditEntry:
     return AuditEntry.model_validate(cast(dict[str, object], payload))
 
 
-__all__ = ["AUDIT_LOG_FILENAME", "AuditEntry", "AuditLog", "AuditLogError"]
+__all__ = [
+    "AUDIT_LOG_FILENAME",
+    "AuditEntry",
+    "AuditLog",
+    "AuditLogError",
+    "WarningSetReview",
+]

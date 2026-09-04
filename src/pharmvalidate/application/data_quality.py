@@ -1,5 +1,3 @@
-"""Typed presentation and gate boundary for dataset validation workflows."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,7 @@ from pharmvalidate.domain.pharmacophore import (
     ResultState,
     ScoreDirection,
 )
-from pharmvalidate.projects import AuditLog
+from pharmvalidate.projects import AuditLog, WarningSetReview
 
 from .commands import PharmacophoreImportCommand, PharmacophoreImportOutcome
 
@@ -51,12 +49,10 @@ _SCREENING_EXCLUSIONS = frozenset(
         ActiveSelectionOutcome.EXCLUDED_MIXED_ASSAY_REQUIRES_FILTER,
     }
 )
-_MISSING_CODES = frozenset(
-    {
-        DatasetIssueCode.MISSING_ID,
-        DatasetIssueCode.MISSING_CLASS,
-        DatasetIssueCode.MISSING_SCORE,
-    }
+_MISSING_CODES = (
+    DatasetIssueCode.MISSING_ID,
+    DatasetIssueCode.MISSING_CLASS,
+    DatasetIssueCode.MISSING_SCORE,
 )
 
 
@@ -213,34 +209,7 @@ class GenericPharmacophoreImportCommand(FrozenDomainModel):
         return value
 
 
-class DataQualityWarningReview(FrozenDomainModel):
-    input_digest: str
-    warning_ids: tuple[str, ...]
-    reviewed_by: str
-    run_id: str
-
-    @field_validator("input_digest")
-    @classmethod
-    def _digest(cls, value: str) -> str:
-        normalized = value.lower()
-        if len(normalized) != 64 or not set(normalized) <= _HEX:
-            raise ValueError("input_digest must be a lowercase SHA-256 digest.")
-        return normalized
-
-    @field_validator("warning_ids")
-    @classmethod
-    def _warning_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if not value or tuple(sorted(set(value))) != value:
-            raise ValueError("warning_ids must be nonempty, sorted, and unique.")
-        return value
-
-    @field_validator("reviewed_by", "run_id")
-    @classmethod
-    def _text(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("Review metadata must not be blank.")
-        return normalized
+DataQualityWarningReview = WarningSetReview
 
 
 class DataQualityGateCommand(FrozenDomainModel):
@@ -248,6 +217,8 @@ class DataQualityGateCommand(FrozenDomainModel):
     active_selection: ActiveSelectionResult | None = None
     decoy_audit: DecoyAuditResult | None = None
     pharmacophore_import: PharmacophoreImportResult | None = None
+    project_root: str | None = None
+    run_id: str | None = None
 
     @model_validator(mode="after")
     def _require_evidence(self) -> DataQualityGateCommand:
@@ -260,6 +231,12 @@ class DataQualityGateCommand(FrozenDomainModel):
             )
         ):
             raise ValueError("The data quality gate requires typed input evidence.")
+        if (self.project_root is None) != (self.run_id is None):
+            raise ValueError("project_root and run_id must be supplied together.")
+        if any(
+            value is not None and not value.strip() for value in (self.project_root, self.run_id)
+        ):
+            raise ValueError("Gate review context must not be blank.")
         return self
 
 
@@ -372,7 +349,14 @@ def present_dataset_audit(result: DatasetAuditResult) -> DatasetAuditPresentatio
         duplicate_count=_affected_row_count(result, DatasetIssueCode.DUPLICATE_ID),
         duplicate_structure_count=_affected_row_count(result, DatasetIssueCode.DUPLICATE_STRUCTURE),
         conflict_count=_affected_row_count(result, DatasetIssueCode.CLASS_CONFLICT),
-        missing_value_count=sum(_affected_row_count(result, code) for code in _MISSING_CODES),
+        missing_value_count=len(
+            {
+                row
+                for issue in result.issues
+                if issue.code in _MISSING_CODES
+                for row in issue.source_row_numbers
+            }
+        ),
         error_count=result.error_count,
         warning_count=result.warning_count,
         rows=rows,
@@ -504,6 +488,21 @@ def build_data_quality_gate(command: DataQualityGateCommand) -> DataQualityGateS
     warning_ids = tuple(sorted(item.issue_id for item in issues if item.severity == "warning"))
     digest = _gate_digest(command)
     counts = _gate_counts(command)
+    review = None
+    stale = False
+    if command.project_root is not None and command.run_id is not None:
+        entry, stale = AuditLog(Path(command.project_root)).warning_set_review_state(
+            input_digest=digest,
+            warning_ids=warning_ids,
+            run_id=command.run_id,
+        )
+        if entry is not None:
+            review = DataQualityWarningReview(
+                input_digest=digest,
+                warning_ids=warning_ids,
+                reviewed_by=entry.reviewed_by or "",
+                run_id=entry.run_id,
+            )
     return DataQualityGateSnapshot(
         **counts,
         error_count=len(critical_ids),
@@ -512,9 +511,9 @@ def build_data_quality_gate(command: DataQualityGateCommand) -> DataQualityGateS
         critical_ids=critical_ids,
         warning_ids=warning_ids,
         input_digest=digest,
-        review=None,
-        review_is_stale=False,
-        can_proceed=not critical_ids and not warning_ids,
+        review=review,
+        review_is_stale=stale,
+        can_proceed=not critical_ids and not stale and (not warning_ids or review is not None),
     )
 
 
@@ -532,22 +531,27 @@ def review_data_quality_warnings(
         raise ValueError("The review contains unknown warning ID(s).")
     if requested != current or not requested:
         raise ValueError("Explicit review must cover every current warning.")
+    gate_root = command.gate_command.project_root
+    gate_run_id = command.gate_command.run_id
+    if gate_root is not None and (
+        Path(gate_root).resolve() != Path(command.project_root).resolve()
+        or gate_run_id != command.run_id
+    ):
+        raise ValueError("The warning review context must match the evaluated gate.")
+    if snapshot.review is not None:
+        return snapshot
     review = DataQualityWarningReview(
         input_digest=snapshot.input_digest,
         warning_ids=command.warning_ids,
         reviewed_by=command.reviewed_by,
         run_id=command.run_id,
     )
-    audit = AuditLog(Path(command.project_root))
-    for warning_id in review.warning_ids:
-        audit.mark_warning_reviewed(
-            warning_id=warning_id,
-            run_id=review.run_id,
-            summary=(
-                f"Data quality warning reviewed by {review.reviewed_by}; "
-                f"input digest {review.input_digest}."
-            ),
-        )
+    AuditLog(Path(command.project_root)).mark_warning_set_reviewed(
+        input_digest=review.input_digest,
+        warning_ids=review.warning_ids,
+        reviewed_by=review.reviewed_by,
+        run_id=review.run_id,
+    )
     payload = snapshot.model_dump(mode="json")
     payload.update(review=review.model_dump(mode="json"), review_is_stale=False, can_proceed=True)
     return DataQualityGateSnapshot.model_validate(payload)
@@ -769,7 +773,7 @@ def _class_counts(command: DataQualityGateCommand) -> tuple[int, int]:
 
 
 def _gate_digest(command: DataQualityGateCommand) -> str:
-    payload = command.model_dump(mode="json")
+    payload = command.model_dump(mode="json", exclude={"project_root", "run_id"})
     encoded = json.dumps(
         payload,
         ensure_ascii=False,
