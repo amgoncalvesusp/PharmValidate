@@ -63,8 +63,18 @@ from .data_quality import (
 from .molecular import MolecularWorkflowService, run_conformer_job_command
 
 if TYPE_CHECKING:
+    from pharmvalidate.domain.plots import PlotSpecification
     from pharmvalidate.domain.validation import ConfusionMetrics, ThresholdResult
 
+    from .plot_editor import (
+        PlotDataExportCommand,
+        PlotDataExportOutcome,
+        PlotEditCommand,
+        PlotExportCommand,
+        PlotExportOutcome,
+        PlotPreviewCommand,
+        PlotPreviewOutcome,
+    )
     from .validation_workspace import (
         HitStatusClassificationCommand,
         ModelComparisonBundle,
@@ -76,6 +86,26 @@ if TYPE_CHECKING:
 
 
 class WorkflowService(MolecularWorkflowService):
+    def edit_plot_specification(self, command: PlotEditCommand) -> PlotSpecification:
+        from .plot_editor import build_plot_specification
+
+        return build_plot_specification(command)
+
+    def preview_plot(self, command: PlotPreviewCommand) -> PlotPreviewOutcome:
+        from .plot_editor import PlotApplicationService
+
+        return PlotApplicationService().preview_plot(command)
+
+    def export_plot(self, command: PlotExportCommand) -> PlotExportOutcome:
+        from .plot_editor import PlotApplicationService
+
+        return PlotApplicationService().export_plot(command)
+
+    def export_plot_data(self, command: PlotDataExportCommand) -> PlotDataExportOutcome:
+        from .plot_editor import PlotApplicationService
+
+        return PlotApplicationService().export_plot_data(command)
+
     def present_validation_workspace(
         self,
         command: ValidationWorkspaceCommand,

@@ -85,6 +85,19 @@ from .workflows import (
 )
 
 if TYPE_CHECKING:
+    from .plot_editor import (
+        PlotApplicationService,
+        PlotDataExportCommand,
+        PlotDataExportOutcome,
+        PlotEditCommand,
+        PlotExportCommand,
+        PlotExportOutcome,
+        PlotPreviewCommand,
+        PlotPreviewOutcome,
+        PlotSource,
+        build_plot_specification,
+        generate_axis_ticks,
+    )
     from .validation_workspace import (
         GROUP_TITLES,
         HitStatusClassificationCommand,
@@ -151,6 +164,15 @@ __all__ = [
     "PharmacophoreImportCommand",
     "PharmacophoreImportOutcome",
     "PharmacophoreImportPresentation",
+    "PlotApplicationService",
+    "PlotDataExportCommand",
+    "PlotDataExportOutcome",
+    "PlotEditCommand",
+    "PlotExportCommand",
+    "PlotExportOutcome",
+    "PlotPreviewCommand",
+    "PlotPreviewOutcome",
+    "PlotSource",
     "RocAnalysisCommand",
     "RocAnalysisOutcome",
     "RunRecipeCommand",
@@ -170,6 +192,7 @@ __all__ = [
     "build_workflow",
     "classify_workspace_hit_status",
     "build_data_quality_gate",
+    "build_plot_specification",
     "make_crossminer_import_command",
     "execute_workflow",
     "expose_crossminer_artifacts",
@@ -179,6 +202,7 @@ __all__ = [
     "present_pharmacophore_import",
     "present_model_comparison",
     "present_validation_workspace",
+    "generate_axis_ticks",
     "review_data_quality_warnings",
     "run_batch",
     "run_build_workflow",
@@ -213,8 +237,26 @@ _VALIDATION_WORKSPACE_EXPORTS = {
     "select_workspace_threshold",
 }
 
+_PLOT_EDITOR_EXPORTS = {
+    "PlotApplicationService",
+    "PlotDataExportCommand",
+    "PlotDataExportOutcome",
+    "PlotEditCommand",
+    "PlotExportCommand",
+    "PlotExportOutcome",
+    "PlotPreviewCommand",
+    "PlotPreviewOutcome",
+    "PlotSource",
+    "build_plot_specification",
+    "generate_axis_ticks",
+}
+
 
 def __getattr__(name: str) -> object:
+    if name in _PLOT_EDITOR_EXPORTS:
+        from . import plot_editor
+
+        return getattr(plot_editor, name)
     if name in _VALIDATION_WORKSPACE_EXPORTS:
         from . import validation_workspace
 
