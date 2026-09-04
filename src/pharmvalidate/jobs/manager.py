@@ -73,8 +73,23 @@ class _ProcessRuntime:
     executor: ProcessPoolExecutor
 
     def shutdown(self, *, wait: bool, cancel_futures: bool) -> None:
+        if not wait:
+            cleanup = threading.Thread(
+                target=self._finish_nonblocking_shutdown,
+                args=(cancel_futures,),
+                name="pharmvalidate-process-runtime-shutdown",
+                daemon=True,
+            )
+            cleanup.start()
+            return
         try:
-            self.executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+            self.executor.shutdown(wait=True, cancel_futures=cancel_futures)
+        finally:
+            self.manager.shutdown()
+
+    def _finish_nonblocking_shutdown(self, cancel_futures: bool) -> None:
+        try:
+            self.executor.shutdown(wait=True, cancel_futures=cancel_futures)
         finally:
             self.manager.shutdown()
 
@@ -152,9 +167,10 @@ class JobManager:
     def status(self, job_id: str) -> JobSnapshot:
         record = self._require_job(job_id)
         with record.lock:
-            self._consume_progress_queue(record)
-            self._mark_started(record)
-            self._finalize_if_done(record)
+            if not record.finalized:
+                self._consume_progress_queue(record)
+                self._mark_started(record)
+                self._finalize_if_done(record)
             return self._build_snapshot(record)
 
     def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
@@ -218,6 +234,8 @@ class JobManager:
                 args,
                 kwargs,
             )
+        if not isinstance(record.cancellation_handle, CancellationToken):
+            raise TypeError("Thread jobs require an in-process cancellation token.")
         return self._thread_pool.submit(
             _run_thread_job,
             runner,
@@ -305,7 +323,7 @@ class JobManager:
             self._drain_progress_queue(record)
         except Exception as exc:
             _record_failure(record, exc)
-            _cancel_handle(record.cancellation_handle)
+            _try_cancel_handle(record.cancellation_handle)
             return False
         return True
 
@@ -348,10 +366,12 @@ class JobManager:
             self._require_active()
             if self._process_runtime is None:
                 manager = create_sync_manager()
-                self._process_runtime = _ProcessRuntime(
-                    manager=manager,
-                    executor=ProcessPoolExecutor(max_workers=self._worker_count),
-                )
+                try:
+                    executor = ProcessPoolExecutor(max_workers=self._worker_count)
+                except Exception:
+                    manager.shutdown()
+                    raise
+                self._process_runtime = _ProcessRuntime(manager=manager, executor=executor)
             return self._process_runtime
 
     def _require_active(self) -> None:
@@ -457,6 +477,13 @@ def _cancel_handle(handle: object) -> None:
         set_flag()
         return
     raise TypeError("Cancellation handle does not support cancel or set.")
+
+
+def _try_cancel_handle(handle: object) -> None:
+    try:
+        _cancel_handle(handle)
+    except Exception:
+        return
 
 
 def _derive_status(record: _JobRecord) -> JobStatus:
