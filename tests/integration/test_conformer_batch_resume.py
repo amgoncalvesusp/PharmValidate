@@ -20,7 +20,7 @@ from pharmvalidate.jobs.models import (
     ConformerManifestRow,
     ConformerVariantInput,
 )
-from pharmvalidate.jobs.workers import run_conformer_batch
+from pharmvalidate.jobs.workers import run_conformer_batch, run_conformer_batch_job
 from pharmvalidate.projects import checkpoints as checkpoint_module
 
 
@@ -133,6 +133,31 @@ def _rewrite_shard_records(shard_path: Path, molecules: list[Chem.Mol]) -> None:
     for molecule in molecules:
         writer.write(molecule)
     writer.close()
+
+
+def test_job_runner_adapter_reports_real_progress_and_observes_cancellation(
+    tmp_path: Path,
+) -> None:
+    token = CancellationToken()
+    token.cancel()
+    progress_events: list[dict[str, object]] = []
+
+    def _capture_progress(**payload: object) -> None:
+        progress_events.append(payload)
+
+    result = run_conformer_batch_job(
+        token,
+        _capture_progress,
+        (_build_parent(1, "CCO"),),
+        _batch_config(max_conformers=1),
+        tmp_path / "batch",
+        tmp_path / "checkpoint.json",
+    )
+
+    assert result.cancelled is True
+    assert result.completed_parent_count == 0
+    assert [event["completed_units"] for event in progress_events] == [0, 0]
+    assert progress_events[-1]["current_entity_id"] == "MOL01"
 
 
 def test_interrupted_run_resumes_without_duplicate_ids_or_recompute(
