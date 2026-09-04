@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="PharmValidate {{ report.software_version }}">
+  <title>{{ report.title }}</title>
+  <style>
+    :root { color-scheme: light; font-family: "DejaVu Sans", Arial, sans-serif; color: #17212b; }
+    body { margin: 2rem auto; max-width: 980px; padding: 0 1.5rem; line-height: 1.45; }
+    h1, h2 { color: #185f84; page-break-after: avoid; }
+    .meta, .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+    .card { border: 1px solid #bfd1dc; border-radius: .3rem; padding: .8rem; background: #f6fafc; }
+    table { border-collapse: collapse; width: 100%; margin: .8rem 0 1.5rem; }
+    th, td { border: 1px solid #bfd1dc; padding: .45rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { background: #185f84; color: white; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; }
+    figure { margin: 1rem 0; page-break-inside: avoid; }
+    img { display: block; max-width: 100%; height: auto; }
+    .warning { border-left: .35rem solid #b36b00; padding-left: .7rem; }
+    .appendix { page-break-before: always; }
+    @media print { body { margin: 0; max-width: none; } }
+  </style>
+</head>
+<body data-report-schema="pharmvalidate.report.v1" data-report-id="{{ report.report_id }}">
+  <header>
+    <h1>{{ report.title }}</h1>
+    <div class="meta">
+      <div class="card"><strong>Project</strong><br>{{ report.project_name }}</div>
+      <div class="card"><strong>Software version</strong><br>{{ report.software_version }}</div>
+      <div class="card"><strong>Author</strong><br>{{ report.author_name }}</div>
+      <div class="card"><strong>Affiliation</strong><br>{{ report.affiliation }}</div>
+    </div>
+  </header>
+
+  <section data-semantic-id="dataset-counts">
+    <h2>Dataset counts</h2>
+    <div class="metrics">
+      <div class="card"><strong>Actives</strong><br>{{ counts.active_count }}</div>
+      <div class="card"><strong>Decoys</strong><br>{{ counts.decoy_count }}</div>
+      <div class="card"><strong>Total</strong><br>{{ counts.total_count }}</div>
+      <div class="card"><strong>Active fraction</strong><br>{{ "%.3f"|format(counts.active_fraction) }}</div>
+    </div>
+  </section>
+
+  <section data-semantic-id="roc-auc-ci">
+    <h2>ROC performance</h2>
+    <p>ROC-AUC: <strong>{{ "%.3f"|format(auc.point_estimate) }}</strong>
+      (95% CI {{ "%.3f"|format(auc.lower) }}–{{ "%.3f"|format(auc.upper) }}).</p>
+  </section>
+
+  <section data-semantic-id="warnings">
+    <h2>Warnings</h2>
+    {% if warnings %}
+      {% for warning in warnings %}
+        <p class="warning"><strong>{{ warning.code }}</strong>: {{ warning.message }}</p>
+      {% endfor %}
+    {% else %}<p>No scientific warnings were recorded.</p>{% endif %}
+  </section>
+
+  <section data-semantic-id="plots">
+    <h2>Generated plots</h2>
+    {% for plot in plots %}
+      <figure data-image-id="{{ plot.image_id }}">
+        <img src="{{ plot.data_uri }}" alt="{{ plot.alt_text }}">
+        <figcaption>{{ plot.caption }}</figcaption>
+      </figure>
+    {% endfor %}
+  </section>
+
+  <section data-semantic-id="methods-reference">
+    <h2>Methodological reference</h2>
+    <p>{{ report.methodological_reference }}</p>
+  </section>
+
+  <section data-semantic-id="provenance-summary">
+    <h2>Provenance summary</h2>
+    <table><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody>
+      {% for item in provenance_summary %}<tr><td>{{ item.label }}</td><td>{{ item.value }}</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  {% if include_full_provenance %}
+  <section class="appendix" data-semantic-id="full-provenance">
+    <h2>Full provenance appendix</h2>
+    {% if full_provenance %}
+    <table><thead><tr><th>ID</th><th>Item</th><th>Value</th></tr></thead><tbody>
+      {% for item in full_provenance %}<tr><td>{{ item.provenance_id }}</td><td>{{ item.label }}</td><td>{{ item.value }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% else %}<p>No additional provenance records were supplied.</p>{% endif %}
+  </section>
+  {% endif %}
+</body>
+</html>

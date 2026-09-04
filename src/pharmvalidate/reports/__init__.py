@@ -1,5 +1,11 @@
 """Typed, reproducible scientific report exports."""
 
+from .html import (
+    ReportExportError,
+    export_html_report,
+    export_report_provenance,
+    render_report_html,
+)
 from .interpretation import (
     INTERPRETATION_RULE_IDS,
     InterpretationRuleId,
@@ -22,8 +28,12 @@ from .models import (
     InterpretationStatement,
     IntervalEvidence,
     MetricEvidence,
+    ReportImage,
+    ReportModel,
+    ReportProvenanceItem,
     WarningEvidence,
 )
+from .pdf import export_pdf_report
 from .workbook import (
     WorkbookAnalysis,
     WorkbookExportError,
@@ -45,11 +55,19 @@ __all__ = [
     "IntervalEvidence",
     "MetricEvidence",
     "MethodsTextProject",
+    "ReportExportError",
+    "ReportImage",
+    "ReportModel",
+    "ReportProvenanceItem",
     "RocMethods",
     "WorkbookAnalysis",
     "WorkbookExportError",
     "WarningEvidence",
     "export_full_analysis_workbook",
+    "export_html_report",
+    "export_pdf_report",
+    "export_report_provenance",
     "generate_methods_text",
     "interpret_validation",
+    "render_report_html",
 ]

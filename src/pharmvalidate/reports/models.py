@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import math
 import re
+from base64 import b64decode
+from binascii import Error as Base64Error
 from collections.abc import Mapping
 from enum import Enum
-from typing import Any, Self, TypeVar
+from typing import Any, Literal, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -28,6 +30,8 @@ _STABLE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$")
 _WARNING_CODE = re.compile(r"^[A-Z][A-Z0-9_.:-]{0,95}$")
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._%()=+:/-]{0,79}$")
 _MAX_EVIDENCE_ITEMS = 64
+_MAX_ENCODED_IMAGE_LENGTH = 7_000_000
+_PLAIN_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _ReportModelT = TypeVar("_ReportModelT", bound="_RevalidatedReportModel")
 
 
@@ -296,6 +300,157 @@ class InterpretationInput(_RevalidatedReportModel):
         return frozenset(self._ordered_evidence_ids())
 
 
+class ReportProvenanceItem(_RevalidatedReportModel):
+    """Bounded plain-text provenance included in publication reports."""
+
+    provenance_id: str
+    label: str = Field(max_length=120)
+    value: str = Field(max_length=2_000)
+
+    @field_validator("provenance_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _stable_id(value)
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Provenance labels", maximum=120)
+
+    @field_validator("value")
+    @classmethod
+    def _validate_value(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Provenance values", maximum=2_000)
+
+
+class ReportImage(_RevalidatedReportModel):
+    """A bounded raster image embedded in a report without filesystem access."""
+
+    image_id: str
+    media_type: Literal["image/png", "image/tiff"]
+    base64_data: str = Field(max_length=_MAX_ENCODED_IMAGE_LENGTH)
+    alt_text: str = Field(max_length=240)
+    caption: str = Field(max_length=500)
+
+    @field_validator("image_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _stable_id(value)
+
+    @field_validator("alt_text")
+    @classmethod
+    def _validate_alt_text(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Image alternative text", maximum=240)
+
+    @field_validator("caption")
+    @classmethod
+    def _validate_caption(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Image captions", maximum=500)
+
+    @field_validator("base64_data")
+    @classmethod
+    def _validate_base64(cls, value: str) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Report images require non-empty base64 data.")
+        try:
+            b64decode(value, validate=True)
+        except (Base64Error, ValueError) as exc:
+            raise ValueError("Report images require canonical base64 data.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _validate_signature(self) -> ReportImage:
+        payload = b64decode(self.base64_data, validate=True)
+        signatures = {
+            "image/png": (b"\x89PNG\r\n\x1a\n",),
+            "image/tiff": (b"II*\x00", b"MM\x00*"),
+        }
+        if not any(payload.startswith(signature) for signature in signatures[self.media_type]):
+            raise ValueError("Report image content does not match its declared media type.")
+        return self
+
+
+class ReportModel(_RevalidatedReportModel):
+    """Validated, immutable semantic source for equivalent HTML and PDF reports."""
+
+    report_id: str
+    title: str = Field(max_length=240)
+    project_name: str = Field(max_length=240)
+    author_name: str = Field(max_length=160)
+    affiliation: str = Field(max_length=160)
+    software_version: str = Field(max_length=128)
+    methodological_reference: str = Field(max_length=2_000)
+    class_counts: ClassCountEvidence
+    roc_auc_ci: IntervalEvidence
+    warnings: tuple[WarningEvidence, ...] = Field(default=(), max_length=64)
+    provenance_summary: tuple[ReportProvenanceItem, ...] = Field(min_length=1, max_length=64)
+    full_provenance: tuple[ReportProvenanceItem, ...] = Field(default=(), max_length=500)
+    plots: tuple[ReportImage, ...] = Field(min_length=1, max_length=8)
+
+    @field_validator("report_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _stable_id(value)
+
+    @field_validator("title", "project_name")
+    @classmethod
+    def _validate_long_label(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Report labels", maximum=240)
+
+    @field_validator("author_name", "affiliation")
+    @classmethod
+    def _validate_attribution(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Report attribution", maximum=160)
+
+    @field_validator("software_version")
+    @classmethod
+    def _validate_version(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Software versions", maximum=128)
+
+    @field_validator("methodological_reference")
+    @classmethod
+    def _validate_reference(cls, value: str) -> str:
+        return _bounded_plain_text(value, field_name="Methodological references", maximum=2_000)
+
+    @field_validator("class_counts", mode="before")
+    @classmethod
+    def _revalidate_counts(cls, value: object) -> ClassCountEvidence:
+        return _revalidate(ClassCountEvidence, value)
+
+    @field_validator("roc_auc_ci", mode="before")
+    @classmethod
+    def _revalidate_auc_ci(cls, value: object) -> IntervalEvidence:
+        return _revalidate(IntervalEvidence, value)
+
+    @field_validator("warnings", mode="before")
+    @classmethod
+    def _revalidate_warnings(cls, value: object) -> tuple[WarningEvidence, ...]:
+        return _revalidate_sequence(WarningEvidence, value, field_name="warnings")
+
+    @field_validator("provenance_summary", "full_provenance", mode="before")
+    @classmethod
+    def _revalidate_provenance(cls, value: object) -> tuple[ReportProvenanceItem, ...]:
+        return _revalidate_sequence(ReportProvenanceItem, value, field_name="provenance")
+
+    @field_validator("plots", mode="before")
+    @classmethod
+    def _revalidate_plots(cls, value: object) -> tuple[ReportImage, ...]:
+        return _revalidate_sequence(ReportImage, value, field_name="plots")
+
+    @model_validator(mode="after")
+    def _validate_report_contract(self) -> ReportModel:
+        if self.roc_auc_ci.metric_id != ROC_AUC_CI95_METRIC_ID:
+            raise ValueError("Report ROC-AUC intervals must use the stable CI metric ID.")
+        ids = [item.provenance_id for item in self.provenance_summary]
+        ids.extend(item.provenance_id for item in self.full_provenance)
+        if len(ids) != len(set(ids)):
+            raise ValueError("Report provenance IDs must be unique.")
+        image_ids = tuple(item.image_id for item in self.plots)
+        if len(image_ids) != len(set(image_ids)):
+            raise ValueError("Report image IDs must be unique.")
+        return self
+
+
 def _validate_metric_roles(value: InterpretationInput) -> None:
     if value.roc_auc.metric_id != ROC_AUC_METRIC_ID:
         raise ValueError("roc_auc must use the stable ROC-AUC metric ID.")
@@ -325,6 +480,15 @@ def _stable_id(value: str) -> str:
     if not isinstance(value, str) or not _STABLE_ID.fullmatch(value):
         raise ValueError("Evidence and metric IDs must be a stable identifier.")
     return value
+
+
+def _bounded_plain_text(value: str, *, field_name: str, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be plain text.")
+    normalized = " ".join(value.split())
+    if not normalized or len(normalized) > maximum or _PLAIN_TEXT_CONTROL.search(normalized):
+        raise ValueError(f"{field_name} must be non-empty bounded plain text.")
+    return normalized
 
 
 def _unique_stable_ids(
@@ -364,6 +528,9 @@ __all__ = [
     "MetricEvidence",
     "PR_AUC_METRIC_ID",
     "PR_METRIC_IDS",
+    "ReportImage",
+    "ReportModel",
+    "ReportProvenanceItem",
     "ROC_AUC_CI95_METRIC_ID",
     "ROC_AUC_METRIC_ID",
     "WarningEvidence",
