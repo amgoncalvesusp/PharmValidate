@@ -158,6 +158,14 @@ def test_axis_and_line_boundaries_reject_invalid_ranges_ticks_and_styles() -> No
         LineSpecification(color="#123456", width=-1, style=LineStyle.SOLID, alpha=1)
 
 
+def test_plot_specification_rejects_resource_exhausting_raster_size() -> None:
+    payload = get_plot_preset("poster", PlotType.ROC).model_dump(mode="json")
+    payload.update({"width": 40.0, "height": 40.0, "dpi": 2400})
+
+    with pytest.raises(ValidationError, match="pixel"):
+        PlotSpecification.model_validate(payload)
+
+
 def test_publication_presets_have_exact_ids_and_remain_editable() -> None:
     preset_ids = {
         "publication_single_column",
