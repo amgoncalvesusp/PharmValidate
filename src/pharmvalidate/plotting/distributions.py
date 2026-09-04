@@ -15,6 +15,8 @@ from .export import create_figure, export_csv_rows, export_figure, finalize_figu
 if TYPE_CHECKING:
     from os import PathLike
 
+    from matplotlib.axes import Axes
+
 SCORE_DISTRIBUTION_DATA_FIELDS = (
     "series",
     "parent_molecule_id",
@@ -35,7 +37,9 @@ def render_score_distributions(
     series = _validated_results(results)
     if specification.plot_type is not PlotType.SCORE_DISTRIBUTION:
         raise ValueError("Score rendering requires the score_distribution plot type.")
-    if not any(_scores(result, dataset_class) for _, result in series for dataset_class in DatasetClass):
+    if not any(
+        _scores(result, dataset_class) for _, result in series for dataset_class in DatasetClass
+    ):
         raise ValueError("Score distributions require at least one finite valid score.")
     figure, axis = create_figure(specification)
     for index, (label, result) in enumerate(series):
@@ -75,14 +79,20 @@ def export_score_distribution_data(
     )
 
 
-def _plot_classes(axis: object, result: ValidationInput, label: str, index: int, spec: PlotSpecification) -> None:
+def _plot_classes(
+    axis: Axes,
+    result: ValidationInput,
+    label: str,
+    index: int,
+    spec: PlotSpecification,
+) -> None:
     for dataset_class, line_style in (
         (DatasetClass.ACTIVE, spec.line.style.value),
         (DatasetClass.DECOY, "dashed"),
     ):
         values = _scores(result, dataset_class)
         if values:
-            axis.hist(  # type: ignore[attr-defined]
+            axis.hist(
                 values,
                 bins=min(20, max(1, len(values))),
                 histtype="step",

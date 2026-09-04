@@ -99,7 +99,9 @@ def export_csv_rows(
 ) -> Path:
     path = _validated_destination(destination, frozenset({".csv"}))
     buffer = io.StringIO(newline="")
-    writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="raise", lineterminator="\n")
+    writer = csv.DictWriter(
+        buffer, fieldnames=fieldnames, extrasaction="raise", lineterminator="\n"
+    )
     writer.writeheader()
     writer.writerows(rows)
     _write_bytes(path, buffer.getvalue().encode("utf-8"), overwrite=overwrite)

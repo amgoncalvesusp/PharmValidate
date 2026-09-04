@@ -25,6 +25,7 @@ from pharmvalidate.domain.plots import (
     ExportFormat,
     FigureUnit,
     LineSpecification,
+    LineStyle,
     PlotSpecification,
     PlotType,
     StatisticalAnnotation,
@@ -107,7 +108,7 @@ def test_plot_specification_is_serializable_complete_and_matplotlib_independent(
             ticks=(0, 0.5, 1),
             label="True positive rate",
         ),
-        line=LineSpecification(color="#0B5AA5", width=1.5, style="solid", alpha=0.9),
+        line=LineSpecification(color="#0B5AA5", width=1.5, style=LineStyle.SOLID, alpha=0.9),
         title="ROC validation",
         font_family="DejaVu Sans",
         font_size=9,
@@ -152,9 +153,9 @@ def test_axis_and_line_boundaries_reject_invalid_ranges_ticks_and_styles() -> No
     with pytest.raises(ValidationError, match="bounds"):
         AxisSpecification(minimum=0, maximum=1, ticks=(0, 2), label="x")
     with pytest.raises(ValidationError):
-        LineSpecification(color="#xyz", width=1, style="solid", alpha=1)
+        LineSpecification(color="#xyz", width=1, style=LineStyle.SOLID, alpha=1)
     with pytest.raises(ValidationError):
-        LineSpecification(color="#123456", width=-1, style="solid", alpha=1)
+        LineSpecification(color="#123456", width=-1, style=LineStyle.SOLID, alpha=1)
 
 
 def test_publication_presets_have_exact_ids_and_remain_editable() -> None:
@@ -179,9 +180,7 @@ def test_publication_presets_have_exact_ids_and_remain_editable() -> None:
 
 
 @pytest.mark.parametrize("dpi", [300, 600, 1200])
-def test_tiff_export_preserves_requested_dpi_and_pixel_dimensions(
-    tmp_path: Path, dpi: int
-) -> None:
+def test_tiff_export_preserves_requested_dpi_and_pixel_dimensions(tmp_path: Path, dpi: int) -> None:
     result = run_roc_analysis(_input([1, 1, 0, 0], [4.0, 3.0, 2.0, 1.0]))
     spec = get_plot_preset("publication_single_column", PlotType.ROC).model_copy(
         update={
@@ -288,12 +287,12 @@ def test_enrichment_and_score_distributions_support_multiple_overlays(
         "model-a": calculate_enrichment(input_a, fractions=(0.25, 0.5, 1.0)),
         "model-b": calculate_enrichment(input_b, fractions=(0.25, 0.5, 1.0)),
     }
-    enrichment_spec = get_plot_preset(
-        "publication_double_column", PlotType.ENRICHMENT
-    ).model_copy(update={"export_format": ExportFormat.SVG})
-    distribution_spec = get_plot_preset(
-        "presentation", PlotType.SCORE_DISTRIBUTION
-    ).model_copy(update={"export_format": ExportFormat.PDF})
+    enrichment_spec = get_plot_preset("publication_double_column", PlotType.ENRICHMENT).model_copy(
+        update={"export_format": ExportFormat.SVG}
+    )
+    distribution_spec = get_plot_preset("presentation", PlotType.SCORE_DISTRIBUTION).model_copy(
+        update={"export_format": ExportFormat.PDF}
+    )
 
     enrichment_plot = render_enrichment_plot(
         enrichments, enrichment_spec, tmp_path / "enrichment.svg"

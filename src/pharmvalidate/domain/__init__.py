@@ -30,7 +30,6 @@ from .pharmacophore import (
     ResultState,
     ScoreDirection,
 )
-from .provenance import ProvenanceRecord
 from .plots import (
     AxisSpecification,
     ExportFormat,
@@ -43,6 +42,7 @@ from .plots import (
     PlotType,
     StatisticalAnnotation,
 )
+from .provenance import ProvenanceRecord
 from .validation import (
     ConfusionMetrics,
     RocPoint,
