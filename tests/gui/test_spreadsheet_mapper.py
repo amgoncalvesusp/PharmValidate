@@ -218,9 +218,14 @@ def test_real_template_download_is_exclusive_and_does_not_overwrite(
     assert destination.read_bytes() == generated
 
 
-def test_download_button_uses_injected_destination_and_real_generator(
+@pytest.mark.parametrize(
+    "button_name",
+    ("spreadsheetDownloadTemplateButton", "moduleHelpDownloadTemplateButton"),
+)
+def test_download_buttons_use_injected_destination_and_real_generator(
     qapp: QApplication,
     tmp_path: Path,
+    button_name: str,
 ) -> None:
     destination = tmp_path / "downloaded_template.xlsx"
     calls: list[tuple[object, Path]] = []
@@ -238,7 +243,7 @@ def test_download_button_uses_injected_destination_and_real_generator(
     )
     downloads: list[Path] = []
     widget.template_downloaded.connect(downloads.append)
-    button = widget.findChild(QPushButton, "spreadsheetDownloadTemplateButton")
+    button = widget.findChild(QPushButton, button_name)
     assert button is not None
 
     button.click()

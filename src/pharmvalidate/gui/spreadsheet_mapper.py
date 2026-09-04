@@ -323,7 +323,7 @@ class SpreadsheetMapper(QWidget):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         help_panel = HelpPanel(module_help("datasets.import"), self)
-        help_panel.template_download_requested.connect(self.template_download_requested.emit)
+        help_panel.template_download_requested.connect(self._request_template_download)
         layout.addWidget(help_panel)
         layout.addWidget(self._preview_group())
         layout.addWidget(self._mapping_group())
@@ -510,7 +510,7 @@ class SpreadsheetMapper(QWidget):
             assert label is not None
             label.setText(values[name])
 
-    def _request_template_download(self) -> None:
+    def _request_template_download(self, _requested_kind: object | None = None) -> None:
         kind = _dataset_template_kind("roc_input")
         if self._template_destination_provider is None:
             self.template_download_requested.emit(kind)
