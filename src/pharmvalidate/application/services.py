@@ -1,17 +1,40 @@
 from __future__ import annotations
 
+from pharmvalidate.jobs.cancellation import CancellationToken
+
 from .commands import (
     BatchRunCommand,
     BatchRunResult,
     BuildWorkflowCommand,
     BuildWorkflowResult,
+    ConformerBatchCommand,
+    ConformerBatchOutcome,
+    CrossMinerArtifactExposureCommand,
+    CrossMinerArtifactExposureOutcome,
+    DecoyAuditCommand,
+    DecoyAuditOutcome,
+    MoleculeImportCommand,
+    MoleculeImportOutcome,
+    ParentCollapseCommand,
+    ParentCollapseOutcome,
+    PharmacophoreImportCommand,
+    PharmacophoreImportOutcome,
+    RocAnalysisCommand,
+    RocAnalysisOutcome,
     RunRecipeCommand,
     RunRecipeResult,
     WorkflowModuleCommand,
     WorkflowModuleResult,
+    expose_crossminer_artifacts,
     run_batch,
     run_build_workflow,
+    run_conformer_batch_command,
+    run_decoy_audit_command,
+    run_molecule_import_command,
+    run_parent_collapse_command,
+    run_pharmacophore_import_command,
     run_recipe,
+    run_roc_analysis_command,
     run_workflow_module,
 )
 
@@ -28,6 +51,38 @@ class WorkflowService:
 
     def run_batch(self, command: BatchRunCommand) -> BatchRunResult:
         return run_batch(command)
+
+    def analyze_roc(self, command: RocAnalysisCommand) -> RocAnalysisOutcome:
+        return run_roc_analysis_command(command)
+
+    def audit_decoys(self, command: DecoyAuditCommand) -> DecoyAuditOutcome:
+        return run_decoy_audit_command(command)
+
+    def collapse_parents(self, command: ParentCollapseCommand) -> ParentCollapseOutcome:
+        return run_parent_collapse_command(command)
+
+    def import_molecules(self, command: MoleculeImportCommand) -> MoleculeImportOutcome:
+        return run_molecule_import_command(command)
+
+    def import_pharmacophore(
+        self,
+        command: PharmacophoreImportCommand,
+    ) -> PharmacophoreImportOutcome:
+        return run_pharmacophore_import_command(command)
+
+    def run_conformer_batch(
+        self,
+        command: ConformerBatchCommand,
+        *,
+        cancellation_token: CancellationToken,
+    ) -> ConformerBatchOutcome:
+        return run_conformer_batch_command(command, cancellation_token=cancellation_token)
+
+    def expose_crossminer(
+        self,
+        command: CrossMinerArtifactExposureCommand,
+    ) -> CrossMinerArtifactExposureOutcome:
+        return expose_crossminer_artifacts(command)
 
 
 __all__ = ["WorkflowService"]

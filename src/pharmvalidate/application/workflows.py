@@ -1,32 +1,176 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Literal
+from types import MappingProxyType
+from typing import Any, Literal, Self
+
+from pydantic import model_validator
 
 from pharmvalidate.domain.ids import FrozenDomainModel
 
+WORKFLOW_SCHEMA_VERSION = "1"
+CONTRACT_SCHEMA_VERSION = "1"
 WorkflowState = Literal["run", "imported", "skip"]
+WorkflowHandler = Callable[[Mapping[str, object]], Mapping[str, object]]
 
 
 class WorkflowDependencyError(ValueError):
     pass
 
 
-class WorkflowNode(FrozenDomainModel):
+@dataclass(frozen=True, slots=True)
+class _ContractSpec:
+    model_type: str
+    required_fields: tuple[str, ...]
+    artifact_contract: bool = False
+
+
+_CONTRACT_SPECS: dict[str, _ContractSpec] = {
+    "raw_structure_file": _ContractSpec(
+        "pharmvalidate.projects.schema.ArtifactReference",
+        ("artifact_id", "kind", "locator", "run_id"),
+        True,
+    ),
+    "prepared_molecules": _ContractSpec(
+        "pharmvalidate.chemistry.io.MoleculeParseBatch",
+        ("source_path", "source_format", "outcomes"),
+    ),
+    "conformer_ensembles": _ContractSpec(
+        "pharmvalidate.jobs.models.ConformerBatchResult",
+        ("ensemble_sdf_path", "manifest_parquet_path", "completed_parent_uuids"),
+    ),
+    "pharmacophore_export_table": _ContractSpec(
+        "tuple[pharmvalidate.projects.schema.ArtifactReference, ...]",
+        ("items.artifact_id", "items.kind", "items.locator", "items.run_id"),
+        True,
+    ),
+    "pharmacophore_results_table": _ContractSpec(
+        "pharmvalidate.projects.schema.ArtifactReference",
+        ("artifact_id", "kind", "locator", "run_id"),
+        True,
+    ),
+    "pharmacophore_import_result": _ContractSpec(
+        "pharmvalidate.domain.pharmacophore.PharmacophoreImportResult",
+        ("provenance", "source_row_numbers", "observations", "issues"),
+    ),
+    "roc_ready_table": _ContractSpec(
+        "tuple[pharmvalidate.validation.collapse.ParentPharmacophoreResult, ...]",
+        (
+            "items.parent_molecule_id",
+            "items.experimental_class",
+            "items.result_state",
+            "items.score",
+            "items.score_direction",
+            "items.input_evidence_sha256",
+        ),
+    ),
+    "roc_result": _ContractSpec(
+        "pharmvalidate.domain.validation.RocResult",
+        ("points", "requested_direction_auc", "input_data.input_evidence_sha256"),
+    ),
+    "figure_artifacts": _ContractSpec(
+        "tuple[pharmvalidate.projects.schema.ArtifactReference, ...]",
+        ("items.artifact_id", "items.kind", "items.locator", "items.run_id"),
+        True,
+    ),
+    "report_artifact": _ContractSpec(
+        "pharmvalidate.projects.schema.ArtifactReference",
+        ("artifact_id", "kind", "locator", "run_id"),
+        True,
+    ),
+    "active_decoy_dataset": _ContractSpec(
+        "pharmvalidate.application.commands.DecoyAuditCommand",
+        ("actives", "decoys", "config"),
+    ),
+    "decoy_audit_result": _ContractSpec(
+        "pharmvalidate.datasets.decoy_models.DecoyAuditResult",
+        ("active_count", "decoy_count", "issues", "is_valid", "provenance"),
+    ),
+}
+
+
+class _RevalidatedWorkflowModel(FrozenDomainModel):
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        payload = self.model_dump(mode="json", round_trip=True)
+        if update:
+            payload.update({key: _json_ready(value, deep=deep) for key, value in update.items()})
+        return type(self).model_validate(payload)
+
+
+class DataContract(_RevalidatedWorkflowModel):
+    contract_id: str
+    schema_version: Literal["1"] = CONTRACT_SCHEMA_VERSION
+    model_type: str
+    required_fields: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def _validate_canonical(self) -> DataContract:
+        if self.model_dump(mode="json") != _contract_payload(self.contract_id):
+            raise ValueError(f"Data contract '{self.contract_id}' must match its canonical spec.")
+        return self
+
+    @classmethod
+    def for_id(cls, contract_id: str) -> DataContract:
+        return cls.model_validate(_contract_payload(contract_id))
+
+
+class WorkflowNode(_RevalidatedWorkflowModel):
     node_id: str
     label: str
     state: WorkflowState
-    required_contracts: tuple[str, ...] = ()
-    produced_contracts: tuple[str, ...] = ()
+    required_contracts: tuple[DataContract, ...] = ()
+    produced_contracts: tuple[DataContract, ...] = ()
+    required_import_contracts: tuple[str, ...] = ()
+    required_import_artifacts: tuple[str, ...] = ()
     missing_contract_fields: tuple[str, ...] = ()
 
+    @property
+    def required_contract_ids(self) -> tuple[str, ...]:
+        return tuple(item.contract_id for item in self.required_contracts)
 
-class WorkflowPlan(FrozenDomainModel):
+    @property
+    def produced_contract_ids(self) -> tuple[str, ...]:
+        return tuple(item.contract_id for item in self.produced_contracts)
+
+    @model_validator(mode="after")
+    def _validate_canonical(self) -> WorkflowNode:
+        if self.model_dump(mode="json") != _node_payload(self.node_id, self.state):
+            raise ValueError(f"Workflow node '{self.node_id}' must match its canonical spec.")
+        return self
+
+
+class WorkflowPlan(_RevalidatedWorkflowModel):
+    schema_version: Literal["1"] = WORKFLOW_SCHEMA_VERSION
     start: str
     end: str
     nodes: tuple[WorkflowNode, ...]
     active_node_ids: tuple[str, ...]
     output_contracts: tuple[str, ...]
+
+    def node(self, node_id: str) -> WorkflowNode:
+        for item in self.nodes:
+            if item.node_id == node_id:
+                return item
+        raise KeyError(node_id)
+
+    @model_validator(mode="after")
+    def _validate_canonical(self) -> WorkflowPlan:
+        imported = tuple(item.node_id for item in self.nodes if item.state == "imported")
+        path = _resolve_required_path(self.start, self.end)
+        skipped = tuple(
+            item.node_id for item in self.nodes if item.state == "skip" and item.node_id in path
+        )
+        expected = _plan_payload(self.start, self.end, skipped=skipped, imported=imported)
+        if self.model_dump(mode="json") != expected:
+            raise ValueError("Workflow plan must match the canonical route and node states.")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,118 +183,57 @@ class _NodeDefinition:
 
 _NODE_DEFINITIONS: tuple[_NodeDefinition, ...] = (
     _NodeDefinition(
-        node_id="dataset_audit",
-        label="Audit active and decoy datasets",
-        requires=("active_decoy_dataset",),
-        produces=("dataset_audit_result",),
+        "molecule_conversion",
+        "Import and prepare molecules",
+        ("raw_structure_file",),
+        ("prepared_molecules",),
     ),
     _NodeDefinition(
-        node_id="molecule_conversion",
-        label="Convert raw structures to prepared molecules",
-        requires=("raw_structure_file",),
-        produces=("prepared_molecules",),
+        "conformer_generation",
+        "Generate conformer ensembles",
+        ("prepared_molecules",),
+        ("conformer_ensembles",),
     ),
     _NodeDefinition(
-        node_id="conformer_generation",
-        label="Generate conformer ensembles",
-        requires=("prepared_molecules",),
-        produces=("conformer_ensembles",),
+        "crossminer_artifact_exposure",
+        "Expose existing conformer artifacts for CrossMiner",
+        ("conformer_ensembles",),
+        ("pharmacophore_export_table",),
     ),
     _NodeDefinition(
-        node_id="pharmacophore_export",
-        label="Export prepared molecules for external pharmacophore screening",
-        requires=("prepared_molecules",),
-        produces=("pharmacophore_export_table",),
+        "pharmacophore_results_import",
+        "Import pharmacophore result tables",
+        ("pharmacophore_results_table",),
+        ("pharmacophore_import_result",),
     ),
     _NodeDefinition(
-        node_id="pharmacophore_results_import",
-        label="Import pharmacophore result tables",
-        requires=("pharmacophore_results_table",),
-        produces=("pharmacophore_import_result",),
+        "parent_results_collapse",
+        "Collapse conformer observations to independent parents",
+        ("pharmacophore_import_result",),
+        ("roc_ready_table",),
+    ),
+    _NodeDefinition("roc_analysis", "Run ROC validation", ("roc_ready_table",), ("roc_result",)),
+    _NodeDefinition(
+        "figure_generation",
+        "Render validation figures",
+        ("roc_result",),
+        ("figure_artifacts",),
     ),
     _NodeDefinition(
-        node_id="parent_results_collapse",
-        label="Collapse conformer-level pharmacophore observations to parents",
-        requires=("pharmacophore_import_result",),
-        produces=("roc_ready_table",),
+        "report_generation",
+        "Generate scientific report artifacts",
+        ("roc_result",),
+        ("report_artifact",),
     ),
     _NodeDefinition(
-        node_id="roc_analysis",
-        label="Run ROC and ranking validation",
-        requires=("roc_ready_table",),
-        produces=("roc_result",),
-    ),
-    _NodeDefinition(
-        node_id="figure_generation",
-        label="Render validation figures",
-        requires=("roc_result",),
-        produces=("figure_artifacts",),
-    ),
-    _NodeDefinition(
-        node_id="report_generation",
-        label="Generate scientific report artifacts",
-        requires=("roc_result",),
-        produces=("report_artifact",),
-    ),
-    _NodeDefinition(
-        node_id="decoy_audit",
-        label="Audit active and decoy datasets",
-        requires=("active_decoy_dataset",),
-        produces=("decoy_audit_result",),
+        "decoy_audit",
+        "Audit active and decoy datasets",
+        ("active_decoy_dataset",),
+        ("decoy_audit_result",),
     ),
 )
-
-_NODE_BY_ID = {node.node_id: node for node in _NODE_DEFINITIONS}
-_PRODUCERS_BY_CONTRACT: dict[str, tuple[_NodeDefinition, ...]] = {}
-for _node in _NODE_DEFINITIONS:
-    for _contract in _node.produces:
-        _PRODUCERS_BY_CONTRACT.setdefault(_contract, tuple())
-        _PRODUCERS_BY_CONTRACT[_contract] = (*_PRODUCERS_BY_CONTRACT[_contract], _node)
-
-_KNOWN_CONTRACTS = frozenset(
-    {
-        "raw_structure_file",
-        "prepared_molecules",
-        "conformer_ensembles",
-        "pharmacophore_export_table",
-        "pharmacophore_results_table",
-        "pharmacophore_import_result",
-        "roc_ready_table",
-        "roc_result",
-        "figure_artifacts",
-        "report_artifact",
-        "active_decoy_dataset",
-        "dataset_audit_result",
-        "decoy_audit_result",
-    }
-)
-_CONTRACT_FIELDS = {
-    "raw_structure_file": ("source_path", "source_format"),
-    "prepared_molecules": ("molecule_id", "canonical_smiles", "isomeric_smiles"),
-    "conformer_ensembles": ("parent_uuid", "conformer_id", "ensemble_locator"),
-    "pharmacophore_export_table": ("molecule_id", "smiles", "parent_uuid"),
-    "pharmacophore_results_table": (
-        "parent_molecule_id",
-        "experimental_class",
-        "result_state",
-        "score",
-        "score_direction",
-    ),
-    "pharmacophore_import_result": ("observations", "issues", "provenance"),
-    "roc_ready_table": (
-        "parent_molecule_id",
-        "experimental_class",
-        "result_state",
-        "score",
-        "score_direction",
-    ),
-    "roc_result": ("roc_points", "requested_direction_auc", "input_evidence_sha256"),
-    "figure_artifacts": ("figure_paths",),
-    "report_artifact": ("report_path",),
-    "active_decoy_dataset": ("molecule_id", "experimental_class", "structure"),
-    "dataset_audit_result": ("issues", "is_valid", "warning_count"),
-    "decoy_audit_result": ("issues", "is_valid", "warning_count"),
-}
+_NODE_BY_ID = {item.node_id: item for item in _NODE_DEFINITIONS}
+_PRODUCER_BY_CONTRACT = {contract: item for item in _NODE_DEFINITIONS for contract in item.produces}
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,63 +247,58 @@ class _WorkflowModuleDefinition:
 
 _WORKFLOW_MODULE_DEFINITIONS: tuple[_WorkflowModuleDefinition, ...] = (
     _WorkflowModuleDefinition(
-        module_id="chemistry.convert",
-        start_contract="raw_structure_file",
-        end_contract="prepared_molecules",
-        anchor_node_id="molecule_conversion",
-        input_suffixes=(".sdf", ".mol", ".mol2", ".pdb"),
+        "chemistry.convert",
+        "raw_structure_file",
+        "prepared_molecules",
+        "molecule_conversion",
+        (".sdf", ".mol", ".mol2", ".pdb"),
     ),
     _WorkflowModuleDefinition(
-        module_id="chemistry.conformers",
-        start_contract="prepared_molecules",
-        end_contract="conformer_ensembles",
-        anchor_node_id="conformer_generation",
+        "chemistry.conformers",
+        "prepared_molecules",
+        "conformer_ensembles",
+        "conformer_generation",
     ),
     _WorkflowModuleDefinition(
-        module_id="datasets.audit",
-        start_contract="active_decoy_dataset",
-        end_contract="dataset_audit_result",
-        anchor_node_id="dataset_audit",
-        input_suffixes=(".csv", ".xlsx"),
+        "datasets.audit",
+        "active_decoy_dataset",
+        "decoy_audit_result",
+        "decoy_audit",
+        (".csv", ".xlsx"),
     ),
     _WorkflowModuleDefinition(
-        module_id="datasets.decoys",
-        start_contract="active_decoy_dataset",
-        end_contract="decoy_audit_result",
-        anchor_node_id="decoy_audit",
-        input_suffixes=(".csv", ".xlsx"),
+        "datasets.decoys",
+        "active_decoy_dataset",
+        "decoy_audit_result",
+        "decoy_audit",
+        (".csv", ".xlsx"),
     ),
     _WorkflowModuleDefinition(
-        module_id="datasets.import",
-        start_contract="pharmacophore_results_table",
-        end_contract="pharmacophore_import_result",
-        anchor_node_id="pharmacophore_results_import",
-        input_suffixes=(".csv", ".xlsx"),
+        "datasets.import",
+        "pharmacophore_results_table",
+        "pharmacophore_import_result",
+        "pharmacophore_results_import",
+        (".csv", ".xlsx"),
     ),
     _WorkflowModuleDefinition(
-        module_id="pharmacophore.import",
-        start_contract="pharmacophore_results_table",
-        end_contract="pharmacophore_import_result",
-        anchor_node_id="pharmacophore_results_import",
-        input_suffixes=(".csv", ".xlsx"),
+        "pharmacophore.import",
+        "pharmacophore_results_table",
+        "pharmacophore_import_result",
+        "pharmacophore_results_import",
+        (".csv", ".xlsx"),
+    ),
+    _WorkflowModuleDefinition("validation.roc", "roc_ready_table", "roc_result", "roc_analysis"),
+    _WorkflowModuleDefinition(
+        "reporting.figures",
+        "roc_result",
+        "figure_artifacts",
+        "figure_generation",
     ),
     _WorkflowModuleDefinition(
-        module_id="validation.roc",
-        start_contract="roc_ready_table",
-        end_contract="roc_result",
-        anchor_node_id="roc_analysis",
-    ),
-    _WorkflowModuleDefinition(
-        module_id="reporting.figures",
-        start_contract="roc_result",
-        end_contract="figure_artifacts",
-        anchor_node_id="figure_generation",
-    ),
-    _WorkflowModuleDefinition(
-        module_id="reporting.report",
-        start_contract="roc_result",
-        end_contract="report_artifact",
-        anchor_node_id="report_generation",
+        "reporting.report",
+        "roc_result",
+        "report_artifact",
+        "report_generation",
     ),
 )
 _WORKFLOW_MODULES_BY_ID = {item.module_id: item for item in _WORKFLOW_MODULE_DEFINITIONS}
@@ -233,109 +311,220 @@ def build_workflow(
     skipped_nodes: tuple[str, ...] = (),
     imported_nodes: tuple[str, ...] = (),
 ) -> WorkflowPlan:
-    _require_known_contract(start, field_name="start")
-    _require_known_contract(end, field_name="end")
     skipped = _normalize_node_ids(skipped_nodes, field_name="skipped_nodes")
     imported = _normalize_node_ids(imported_nodes, field_name="imported_nodes")
     overlap = set(skipped) & set(imported)
     if overlap:
-        duplicated = ", ".join(sorted(overlap))
-        raise ValueError(f"Nodes cannot be both skipped and imported: {duplicated}.")
-
-    required_path = _resolve_required_path(start=start, target=end)
-    inactive = (set(skipped) | set(imported)) - set(required_path)
-    if inactive:
-        names = ", ".join(sorted(inactive))
-        raise ValueError(f"Explicit node states only apply to the active workflow path: {names}.")
-
-    nodes: list[WorkflowNode] = []
-    available_contracts = {start}
-    active_node_ids = []
-    required_node_ids = set(required_path)
-    for definition in _NODE_DEFINITIONS:
-        state: WorkflowState
-        missing_fields: tuple[str, ...] = ()
-        if definition.node_id not in required_node_ids:
-            state = "skip"
-        elif definition.node_id in imported:
-            state = "imported"
-            available_contracts.update(definition.produces)
-            active_node_ids.append(definition.node_id)
-        elif definition.node_id in skipped:
-            state = "skip"
-            missing_fields = _missing_contract_fields(definition, available_contracts)
-            if missing_fields:
-                missing = ", ".join(missing_fields)
-                raise WorkflowDependencyError(
-                    f"Node '{definition.node_id}' is skipped but downstream execution "
-                    f"requires contract fields: {missing}."
-                )
-            active_node_ids.append(definition.node_id)
-        else:
-            state = "run"
-            missing_fields = _missing_contract_fields(definition, available_contracts)
-            if missing_fields:
-                missing = ", ".join(missing_fields)
-                raise WorkflowDependencyError(
-                    f"Node '{definition.node_id}' is missing required contract fields: {missing}."
-                )
-            available_contracts.update(definition.produces)
-            active_node_ids.append(definition.node_id)
-        nodes.append(
-            WorkflowNode(
-                node_id=definition.node_id,
-                label=definition.label,
-                state=state,
-                required_contracts=definition.requires,
-                produced_contracts=definition.produces,
-                missing_contract_fields=missing_fields,
-            )
+        raise ValueError(
+            f"Nodes cannot be both skipped and imported: {', '.join(sorted(overlap))}."
         )
-
-    if end not in available_contracts:
-        fields = ", ".join(_CONTRACT_FIELDS.get(end, (end,)))
-        raise WorkflowDependencyError(
-            f"Workflow did not make '{end}' available; required contract fields: {fields}."
-        )
-    return WorkflowPlan(
-        start=start,
-        end=end,
-        nodes=tuple(nodes),
-        active_node_ids=tuple(active_node_ids),
-        output_contracts=(end,),
+    return WorkflowPlan.model_validate(
+        _plan_payload(start, end, skipped=skipped, imported=imported)
     )
 
 
 def build_workflow_for_modules(module_ids: tuple[str, ...]) -> WorkflowPlan:
-    if not module_ids:
+    modules = tuple(_require_known_module(item) for item in module_ids)
+    if not modules:
         raise ValueError("module_ids must not be empty.")
-    modules = tuple(_require_known_module(module_id) for module_id in module_ids)
     plan = build_workflow(modules[0].start_contract, modules[-1].end_contract)
-    _validate_module_order(plan, modules)
+    positions = _module_positions(plan, modules)
+    if positions != sorted(positions):
+        ordered = ", ".join(item.module_id for item in modules)
+        raise WorkflowDependencyError(
+            f"Workflow modules are not ordered along one valid dependency path: {ordered}."
+        )
     return plan
 
 
+def execute_workflow(
+    plan: WorkflowPlan,
+    *,
+    initial_evidence: Mapping[str, object],
+    imported_evidence: Mapping[str, object],
+    handlers: Mapping[str, WorkflowHandler],
+) -> Mapping[str, object]:
+    validated = WorkflowPlan.model_validate_json(plan.model_dump_json())
+    _validate_imported_evidence(validated, imported_evidence)
+    available = dict(initial_evidence)
+    if not _starts_with_import(validated):
+        _require_evidence(validated.start, available)
+    for node in validated.nodes:
+        if node.state == "skip":
+            continue
+        if node.state == "imported":
+            _accept_imported_node(node, imported_evidence, available)
+        else:
+            _run_node(node, handlers, available)
+    _require_evidence(validated.end, available)
+    return MappingProxyType(dict(available))
+
+
 def supported_input_suffixes_for_modules(module_ids: tuple[str, ...]) -> tuple[str, ...]:
-    modules = tuple(_require_known_module(module_id) for module_id in module_ids)
+    modules = tuple(_require_known_module(item) for item in module_ids)
     if not modules:
         raise ValueError("module_ids must not be empty.")
-    suffixes = modules[0].input_suffixes
-    if not suffixes:
+    if not modules[0].input_suffixes:
         raise WorkflowDependencyError(
             f"Module '{modules[0].module_id}' does not accept filesystem batch inputs."
         )
-    return suffixes
+    return modules[0].input_suffixes
 
 
 def supported_workflow_modules() -> tuple[str, ...]:
     return tuple(item.module_id for item in _WORKFLOW_MODULE_DEFINITIONS)
 
 
+def _plan_payload(
+    start: str,
+    end: str,
+    *,
+    skipped: tuple[str, ...],
+    imported: tuple[str, ...],
+) -> dict[str, object]:
+    _require_known_contract(start, field_name="start")
+    _require_known_contract(end, field_name="end")
+    path = _resolve_required_path(start, end)
+    _validate_explicit_states(path, skipped, imported)
+    states: dict[str, WorkflowState] = {
+        item.node_id: _node_state(item.node_id, path, skipped, imported)
+        for item in _NODE_DEFINITIONS
+    }
+    return {
+        "schema_version": WORKFLOW_SCHEMA_VERSION,
+        "start": start,
+        "end": end,
+        "nodes": [_node_payload(item.node_id, states[item.node_id]) for item in _NODE_DEFINITIONS],
+        "active_node_ids": [item for item in path if states[item] != "skip"],
+        "output_contracts": [end],
+    }
+
+
+def _node_payload(node_id: str, state: WorkflowState) -> dict[str, object]:
+    definition = _NODE_BY_ID.get(node_id)
+    if definition is None:
+        raise ValueError(f"Unknown workflow node '{node_id}'.")
+    import_contracts = list(definition.produces) if state == "imported" else []
+    import_artifacts = (
+        [item for item in definition.requires if _CONTRACT_SPECS[item].artifact_contract]
+        if state == "imported"
+        else []
+    )
+    return {
+        "node_id": definition.node_id,
+        "label": definition.label,
+        "state": state,
+        "required_contracts": [_contract_payload(item) for item in definition.requires],
+        "produced_contracts": [_contract_payload(item) for item in definition.produces],
+        "required_import_contracts": import_contracts,
+        "required_import_artifacts": import_artifacts,
+        "missing_contract_fields": [],
+    }
+
+
+def _contract_payload(contract_id: str) -> dict[str, object]:
+    spec = _CONTRACT_SPECS.get(contract_id)
+    if spec is None:
+        raise ValueError(f"Unknown data contract '{contract_id}'.")
+    return {
+        "contract_id": contract_id,
+        "schema_version": CONTRACT_SCHEMA_VERSION,
+        "model_type": spec.model_type,
+        "required_fields": list(spec.required_fields),
+    }
+
+
+def _resolve_required_path(start: str, end: str) -> tuple[str, ...]:
+    _require_known_contract(start, field_name="start")
+    _require_known_contract(end, field_name="end")
+    path = _path_to_contract(start, end, seen=frozenset())
+    if path is None:
+        raise WorkflowDependencyError(
+            f"No workflow path can transform '{start}' into '{end}'. "
+            f"Start fields: {', '.join(_CONTRACT_SPECS[start].required_fields)}. "
+            f"Target fields: {', '.join(_CONTRACT_SPECS[end].required_fields)}."
+        )
+    return path
+
+
+def _path_to_contract(
+    start: str,
+    contract: str,
+    *,
+    seen: frozenset[str],
+) -> tuple[str, ...] | None:
+    if contract == start:
+        return ()
+    if contract in seen:
+        return None
+    producer = _PRODUCER_BY_CONTRACT.get(contract)
+    if producer is None:
+        return None
+    collected: list[str] = []
+    for requirement in producer.requires:
+        subpath = _path_to_contract(start, requirement, seen=seen | {contract})
+        if subpath is None:
+            return None
+        collected.extend(item for item in subpath if item not in collected)
+    collected.append(producer.node_id)
+    return tuple(collected)
+
+
+def _validate_explicit_states(
+    path: tuple[str, ...],
+    skipped: tuple[str, ...],
+    imported: tuple[str, ...],
+) -> None:
+    inactive = (set(skipped) | set(imported)) - set(path)
+    if inactive:
+        names = ", ".join(sorted(inactive))
+        raise ValueError(f"Explicit node states only apply to the active workflow path: {names}.")
+    for node_id in skipped:
+        missing = tuple(
+            field
+            for contract in _NODE_BY_ID[node_id].produces
+            for field in _CONTRACT_SPECS[contract].required_fields
+        )
+        raise WorkflowDependencyError(
+            f"Node '{node_id}' is skipped but downstream execution requires contract fields: "
+            + ", ".join(missing)
+            + "."
+        )
+
+
+def _node_state(
+    node_id: str,
+    path: tuple[str, ...],
+    skipped: tuple[str, ...],
+    imported: tuple[str, ...],
+) -> WorkflowState:
+    if node_id not in path or node_id in skipped:
+        return "skip"
+    return "imported" if node_id in imported else "run"
+
+
+def _normalize_node_ids(value: tuple[str, ...], *, field_name: str) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise TypeError(f"{field_name} entries must be strings.")
+        normalized.append(item.strip())
+    result = tuple(normalized)
+    if any(not item for item in result):
+        raise ValueError(f"{field_name} must not contain blank node IDs.")
+    if len(set(result)) != len(result):
+        raise ValueError(f"{field_name} must not contain duplicate node IDs.")
+    unknown = set(result) - set(_NODE_BY_ID)
+    if unknown:
+        raise ValueError(f"{field_name} contains unknown node IDs: {', '.join(sorted(unknown))}.")
+    return result
+
+
 def _require_known_contract(value: str, *, field_name: str) -> None:
     if not isinstance(value, str):
         raise TypeError(f"{field_name} contract must be a string.")
-    if value not in _KNOWN_CONTRACTS:
-        known = ", ".join(sorted(_KNOWN_CONTRACTS))
+    if value not in _CONTRACT_SPECS:
+        known = ", ".join(sorted(_CONTRACT_SPECS))
         raise ValueError(f"Unknown {field_name} contract '{value}'. Known contracts: {known}.")
 
 
@@ -354,79 +543,10 @@ def _require_known_module(module_id: str) -> _WorkflowModuleDefinition:
         ) from exc
 
 
-def _normalize_node_ids(value: tuple[str, ...], *, field_name: str) -> tuple[str, ...]:
-    normalized_items: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise TypeError(f"{field_name} entries must be strings.")
-        normalized_items.append(item.strip())
-    normalized = tuple(normalized_items)
-    if any(not item for item in normalized):
-        raise ValueError(f"{field_name} must not contain blank node IDs.")
-    if len(set(normalized)) != len(normalized):
-        raise ValueError(f"{field_name} must not contain duplicate node IDs.")
-    unknown = [item for item in normalized if item not in _NODE_BY_ID]
-    if unknown:
-        names = ", ".join(sorted(unknown))
-        raise ValueError(f"{field_name} contains unknown node IDs: {names}.")
-    return normalized
-
-
-def _resolve_required_path(*, start: str, target: str) -> tuple[str, ...]:
-    if start == target:
-        return ()
-    path = _path_to_contract(start=start, contract=target)
-    if path is None:
-        start_fields = ", ".join(_CONTRACT_FIELDS.get(start, (start,)))
-        target_fields = ", ".join(_CONTRACT_FIELDS.get(target, (target,)))
-        raise WorkflowDependencyError(
-            f"No workflow path can transform '{start}' into '{target}'. "
-            f"Start fields: {start_fields}. Target fields: {target_fields}."
-        )
-    return path
-
-
-def _path_to_contract(*, start: str, contract: str) -> tuple[str, ...] | None:
-    if contract == start:
-        return ()
-    producers = _PRODUCERS_BY_CONTRACT.get(contract, ())
-    for producer in producers:
-        collected: list[str] = []
-        seen: set[str] = set()
-        for required in producer.requires:
-            path = _path_to_contract(start=start, contract=required)
-            if path is None:
-                break
-            for node_id in path:
-                if node_id not in seen:
-                    collected.append(node_id)
-                    seen.add(node_id)
-        else:
-            if producer.node_id not in seen:
-                collected.append(producer.node_id)
-            return tuple(collected)
-    return None
-
-
-def _missing_contract_fields(
-    definition: _NodeDefinition,
-    available_contracts: set[str],
-) -> tuple[str, ...]:
-    missing_contracts = [
-        contract for contract in definition.requires if contract not in available_contracts
-    ]
-    if not missing_contracts:
-        return ()
-    fields: list[str] = []
-    for contract in missing_contracts:
-        fields.extend(_CONTRACT_FIELDS.get(contract, (contract,)))
-    return tuple(dict.fromkeys(fields))
-
-
-def _validate_module_order(
+def _module_positions(
     plan: WorkflowPlan,
     modules: tuple[_WorkflowModuleDefinition, ...],
-) -> None:
+) -> list[int]:
     positions: list[int] = []
     for module in modules:
         try:
@@ -436,20 +556,127 @@ def _validate_module_order(
                 f"Workflow from '{plan.start}' to '{plan.end}' does not include "
                 f"module '{module.module_id}'."
             ) from exc
-    if positions != sorted(positions):
-        ordered = ", ".join(module.module_id for module in modules)
+    return positions
+
+
+def _validate_imported_evidence(plan: WorkflowPlan, evidence: Mapping[str, object]) -> None:
+    required = {contract for node in plan.nodes for contract in node.required_import_contracts}
+    missing = required - set(evidence)
+    if missing:
+        names = ", ".join(sorted(missing))
+        raise WorkflowDependencyError(f"Workflow imported evidence is missing contracts: {names}.")
+    for contract in required:
+        _validate_contract_value(contract, evidence[contract])
+
+
+def _accept_imported_node(
+    node: WorkflowNode,
+    imported: Mapping[str, object],
+    available: dict[str, object],
+) -> None:
+    for contract in node.required_import_contracts:
+        available[contract] = imported[contract]
+
+
+def _run_node(
+    node: WorkflowNode,
+    handlers: Mapping[str, WorkflowHandler],
+    available: dict[str, object],
+) -> None:
+    for contract in node.required_contract_ids:
+        _require_evidence(contract, available)
+    handler = handlers.get(node.node_id)
+    if handler is None:
+        raise WorkflowDependencyError(f"No handler was supplied for run node '{node.node_id}'.")
+    outputs = handler(MappingProxyType(dict(available)))
+    if not isinstance(outputs, Mapping):
+        raise WorkflowDependencyError(f"Handler '{node.node_id}' must return a mapping.")
+    for contract in node.produced_contract_ids:
+        if contract not in outputs:
+            raise WorkflowDependencyError(
+                f"Handler '{node.node_id}' did not produce contract '{contract}'."
+            )
+        _validate_contract_value(contract, outputs[contract])
+        available[contract] = outputs[contract]
+
+
+def _require_evidence(contract_id: str, evidence: Mapping[str, object]) -> None:
+    if contract_id not in evidence:
+        raise WorkflowDependencyError(f"Workflow evidence is missing contract '{contract_id}'.")
+    _validate_contract_value(contract_id, evidence[contract_id])
+
+
+def _validate_contract_value(contract_id: str, value: object) -> None:
+    from pharmvalidate.application.commands import DecoyAuditCommand
+    from pharmvalidate.chemistry.io import MoleculeParseBatch
+    from pharmvalidate.datasets.decoy_models import DecoyAuditResult
+    from pharmvalidate.domain.pharmacophore import PharmacophoreImportResult
+    from pharmvalidate.domain.validation import RocResult
+    from pharmvalidate.jobs.models import ConformerBatchResult
+    from pharmvalidate.projects.schema import ArtifactReference
+    from pharmvalidate.validation.collapse import ParentPharmacophoreResult
+
+    if contract_id in {"raw_structure_file", "pharmacophore_results_table", "report_artifact"}:
+        expected: type[object] | tuple[type[object], type[object]] = ArtifactReference
+    elif contract_id in {"pharmacophore_export_table", "figure_artifacts"}:
+        expected = (tuple, ArtifactReference)
+    elif contract_id == "prepared_molecules":
+        expected = MoleculeParseBatch
+    elif contract_id == "conformer_ensembles":
+        expected = ConformerBatchResult
+    elif contract_id == "pharmacophore_import_result":
+        expected = PharmacophoreImportResult
+    elif contract_id == "roc_ready_table":
+        expected = (tuple, ParentPharmacophoreResult)
+    elif contract_id == "roc_result":
+        expected = RocResult
+    elif contract_id == "active_decoy_dataset":
+        expected = DecoyAuditCommand
+    else:
+        expected = DecoyAuditResult
+    if not _matches_expected(value, expected):
+        model_type = _CONTRACT_SPECS[contract_id].model_type
         raise WorkflowDependencyError(
-            f"Workflow modules are not ordered along one valid dependency path: {ordered}."
+            f"Contract '{contract_id}' requires typed {model_type} evidence."
         )
 
 
+def _matches_expected(
+    value: object,
+    expected: type[object] | tuple[type[object], type[object]],
+) -> bool:
+    if isinstance(expected, tuple):
+        item_type = expected[1]
+        return (
+            isinstance(value, tuple)
+            and bool(value)
+            and all(isinstance(item, item_type) for item in value)
+        )
+    return isinstance(value, expected)
+
+
+def _starts_with_import(plan: WorkflowPlan) -> bool:
+    return bool(plan.active_node_ids) and plan.node(plan.active_node_ids[0]).state == "imported"
+
+
+def _json_ready(value: object, *, deep: bool) -> object:
+    if isinstance(value, FrozenDomainModel):
+        return value.model_dump(mode="json", round_trip=True)
+    return deepcopy(value) if deep else value
+
+
 __all__ = [
+    "CONTRACT_SCHEMA_VERSION",
+    "WORKFLOW_SCHEMA_VERSION",
+    "DataContract",
     "WorkflowDependencyError",
+    "WorkflowHandler",
     "WorkflowNode",
     "WorkflowPlan",
     "WorkflowState",
-    "build_workflow_for_modules",
     "build_workflow",
+    "build_workflow_for_modules",
+    "execute_workflow",
     "supported_input_suffixes_for_modules",
     "supported_workflow_modules",
 ]

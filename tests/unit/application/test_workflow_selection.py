@@ -22,12 +22,12 @@ def test_build_workflow_supports_arbitrary_start_and_end_examples() -> None:
     conformers = build_workflow("raw_structure_file", "conformer_ensembles")
     assert _states(conformers)["molecule_conversion"] == "run"
     assert _states(conformers)["conformer_generation"] == "run"
-    assert _states(conformers)["pharmacophore_export"] == "skip"
+    assert _states(conformers)["crossminer_artifact_exposure"] == "skip"
 
     export = build_workflow("prepared_molecules", "pharmacophore_export_table")
     assert _states(export)["molecule_conversion"] == "skip"
-    assert _states(export)["pharmacophore_export"] == "run"
-    assert _states(export)["conformer_generation"] == "skip"
+    assert _states(export)["conformer_generation"] == "run"
+    assert _states(export)["crossminer_artifact_exposure"] == "run"
 
     report = build_workflow("pharmacophore_results_table", "report_artifact")
     assert _states(report)["pharmacophore_results_import"] == "run"
@@ -62,8 +62,8 @@ def test_build_workflow_rejects_invalid_explicit_states() -> None:
         build_workflow(
             "prepared_molecules",
             "pharmacophore_export_table",
-            skipped_nodes=("pharmacophore_export",),
-            imported_nodes=("pharmacophore_export",),
+            skipped_nodes=("crossminer_artifact_exposure",),
+            imported_nodes=("crossminer_artifact_exposure",),
         )
 
     with pytest.raises(ValueError, match="active workflow path"):
