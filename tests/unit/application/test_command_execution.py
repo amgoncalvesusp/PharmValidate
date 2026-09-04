@@ -259,6 +259,10 @@ def test_portable_dataset_ids_use_full_filename_and_reserved_safe_paths() -> Non
 
     assert csv_id != xlsx_id
     assert csv_id == portable_dataset_id(Path("same.csv"))
+    assert portable_dataset_id(Path("CAFÉ.csv")) == portable_dataset_id(Path("café.csv"))
+    assert portable_dataset_id(Path("café.csv")) == portable_dataset_id(
+        Path("cafe\N{COMBINING ACUTE ACCENT}.csv")
+    )
     assert portable_dataset_id(Path("CON.csv")).casefold().split(".")[0] not in {
         "con",
         "nul",

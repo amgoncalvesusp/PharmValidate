@@ -62,9 +62,9 @@ def portable_dataset_id(path: Path) -> str:
     if not original:
         raise ValueError("An input dataset filename is required.")
     normalized = unicodedata.normalize("NFC", original)
-    folded = normalized.casefold()
-    slug = _PORTABLE_SLUG.sub("-", folded).strip("-")[:_DATASET_SLUG_LENGTH]
-    material = "\0".join((folded, normalized, original)).encode("utf-8", errors="surrogatepass")
+    canonical = unicodedata.normalize("NFC", normalized.casefold())
+    slug = _PORTABLE_SLUG.sub("-", canonical).strip("-")[:_DATASET_SLUG_LENGTH]
+    material = canonical.encode("utf-8", errors="surrogatepass")
     digest = sha256(material).hexdigest()[:_DATASET_DIGEST_LENGTH]
     return f"dataset-{slug or 'input'}-{digest}"
 
@@ -72,6 +72,7 @@ def portable_dataset_id(path: Path) -> str:
 def run_recipe_command(command: RunRecipeCommand) -> RunRecipeResult:
     recipe, plan = _load_recipe_plan(command.recipe_path)
     inputs = _discover_inputs(command.input_root, command.max_datasets)
+    _require_unique_portable_ids(inputs)
     suffixes = supported_input_suffixes_for_modules(recipe.module_ids)
     supported = tuple(item for item in inputs if item.path.suffix.lower() in suffixes)
     if not supported:
@@ -91,6 +92,7 @@ def run_recipe_command(command: RunRecipeCommand) -> RunRecipeResult:
 def run_batch_command(command: BatchRunCommand) -> BatchRunResult:
     recipe, plan = _load_recipe_plan(command.recipe_path)
     inputs = _discover_inputs(command.input_root, command.max_datasets)
+    _require_unique_portable_ids(inputs)
     output_root = _prepare_output_root(command.output_root)
     results = _run_batch_inputs(command, recipe, plan, output_root, inputs)
     success_count = sum(item.status == "completed" for item in results)
@@ -139,6 +141,17 @@ def _completed_dataset(result: RunRecipeResult) -> BatchDatasetResult:
         project_root=result.project_root,
         run_id=result.run_id,
     )
+
+
+def _require_unique_portable_ids(inputs: tuple[_DiscoveredInput, ...]) -> None:
+    seen: set[str] = set()
+    for discovered in inputs:
+        dataset_id = portable_dataset_id(discovered.path)
+        if dataset_id in seen:
+            raise ValueError(
+                "Input filenames collide after portable NFC/casefold canonicalization."
+            )
+        seen.add(dataset_id)
 
 
 def _load_recipe_plan(recipe_path: str) -> tuple[AnalysisRecipe, WorkflowPlan]:
