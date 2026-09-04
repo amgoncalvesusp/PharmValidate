@@ -1,152 +1,195 @@
+"""Portable project bundles with bounded, defensive ZIP handling.
+
+SHA-256 digests provide accidental/casual tamper detection. They are not an
+authentication mechanism because a party replacing an archive can replace its
+payloads and digest metadata together.
+"""
+
 from __future__ import annotations
 
+import hmac
 import json
+import math
 import os
+import shutil
+import stat
 import tempfile
+import unicodedata
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, cast
+from typing import BinaryIO, Literal, cast
 
 from pydantic import field_validator, model_validator
 
 from pharmvalidate.domain.ids import FrozenDomainModel
 from pharmvalidate.version import __version__
 
-from .schema import validate_relative_locator
+from .audit_log import AUDIT_LOG_FILENAME
+from .schema import ProjectManifest, validate_relative_locator
 from .store import PROJECT_MANIFEST_FILENAME, ProjectStore
 
 BUNDLE_MANIFEST_FILENAME = "bundle_manifest.json"
 BUNDLE_SCHEMA_VERSION = 1
+_COMMENT_PREFIX = b"PHARMVALIDATE-MANIFEST-SHA256:"
+_CHUNK_BYTES = 1024 * 1024
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
-_MAX_BUNDLE_MEMBERS = 4096
-_MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+_SUPPORTED_COMPRESSION = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 
 
 class ProjectBundleError(RuntimeError):
     pass
 
 
+class BundleMode(StrEnum):
+    PORTABLE = "portable"
+    REFERENCED = "referenced"
+
+
+class BundleLimits(FrozenDomainModel):
+    max_archive_bytes: int = 4 * 1024 * 1024 * 1024
+    max_members: int = 4096
+    max_member_bytes: int = 2 * 1024 * 1024 * 1024
+    max_total_uncompressed_bytes: int = 4 * 1024 * 1024 * 1024
+    max_path_bytes: int = 1024
+    max_compression_ratio: float = 1000.0
+
+    @field_validator("max_archive_bytes", "max_members", "max_member_bytes")
+    @classmethod
+    def _positive_integer(cls, value: int) -> int:
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("bundle limits must be positive integers.")
+        return value
+
+    @field_validator("max_total_uncompressed_bytes", "max_path_bytes")
+    @classmethod
+    def _other_positive_integer(cls, value: int) -> int:
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("bundle limits must be positive integers.")
+        return value
+
+    @field_validator("max_compression_ratio")
+    @classmethod
+    def _positive_ratio(cls, value: float) -> float:
+        if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+            raise ValueError("max_compression_ratio must be positive.")
+        return value
+
+
 class BundleMember(FrozenDomainModel):
     path: str
     sha256: str
     size_bytes: int
-    member_kind: Literal["project_manifest", "artifact", "provenance"]
+    member_kind: Literal["project_manifest", "artifact", "provenance", "audit"]
     artifact_id: str | None = None
     provenance_id: str | None = None
 
     @field_validator("path")
     @classmethod
     def _validate_path(cls, value: str) -> str:
-        if value == PROJECT_MANIFEST_FILENAME:
-            return value
         return validate_relative_locator(value)
 
     @field_validator("sha256")
     @classmethod
     def _validate_sha256(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if len(normalized) != 64 or any(char not in "0123456789abcdef" for char in normalized):
-            raise ValueError("sha256 must be a 64-character lowercase hexadecimal digest.")
+        if len(normalized) != 64 or any(item not in "0123456789abcdef" for item in normalized):
+            raise ValueError("sha256 must be a 64-character hexadecimal digest.")
         return normalized
 
     @field_validator("size_bytes")
     @classmethod
     def _validate_size(cls, value: int) -> int:
-        if value < 0:
-            raise ValueError("size_bytes must be non-negative.")
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("size_bytes must be a non-negative integer.")
         return value
 
     @model_validator(mode="after")
     def _validate_identity(self) -> BundleMember:
-        if self.member_kind == "project_manifest":
-            if self.path != PROJECT_MANIFEST_FILENAME:
-                raise ValueError("project_manifest member must use 'project.json'.")
-            if self.artifact_id is not None or self.provenance_id is not None:
-                raise ValueError(
-                    "project_manifest member must not carry artifact or provenance IDs."
-                )
         if self.member_kind == "artifact":
             if self.artifact_id is None or self.provenance_id is not None:
                 raise ValueError("artifact members require artifact_id only.")
-        if self.member_kind == "provenance":
+        elif self.member_kind == "provenance":
             if self.provenance_id is None or self.artifact_id is not None:
                 raise ValueError("provenance members require provenance_id only.")
+        elif self.artifact_id is not None or self.provenance_id is not None:
+            raise ValueError("project and audit members must not carry reference IDs.")
+        if self.member_kind == "project_manifest" and self.path != PROJECT_MANIFEST_FILENAME:
+            raise ValueError("project manifest member must use project.json.")
+        if self.member_kind == "audit" and self.path != AUDIT_LOG_FILENAME:
+            raise ValueError("audit member must use audit.ndjson.")
         return self
 
 
 class ProjectBundleManifest(FrozenDomainModel):
     schema_version: Literal[1] = BUNDLE_SCHEMA_VERSION
     application_version: str = __version__
-    portable_input_artifact_ids: tuple[str, ...] = ()
+    mode: BundleMode
+    input_artifact_ids: tuple[str, ...]
+    unresolved_input_artifact_ids: tuple[str, ...]
     members: tuple[BundleMember, ...]
 
     @field_validator("schema_version", mode="before")
     @classmethod
-    def _validate_schema_version(cls, value: object) -> object:
+    def _reject_boolean_version(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("schema_version must be integer 1, not boolean.")
         return value
 
     @field_validator("application_version")
     @classmethod
-    def _validate_application_version(cls, value: str) -> str:
+    def _nonempty_version(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized:
             raise ValueError("application_version must not be empty.")
         return normalized
 
-    @field_validator("portable_input_artifact_ids")
+    @field_validator("input_artifact_ids", "unresolved_input_artifact_ids")
     @classmethod
-    def _validate_portable_input_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+    def _normalize_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         normalized = tuple(item.strip() for item in value)
-        if any(not item for item in normalized):
-            raise ValueError("portable_input_artifact_ids must not contain empty values.")
-        if len(set(normalized)) != len(normalized):
-            raise ValueError("portable_input_artifact_ids must be unique.")
+        if any(not item for item in normalized) or len(set(normalized)) != len(normalized):
+            raise ValueError("bundle input artifact IDs must be non-empty and unique.")
         return normalized
 
     @model_validator(mode="after")
-    def _validate_members(self) -> ProjectBundleManifest:
+    def _validate_manifest(self) -> ProjectBundleManifest:
         if not self.members:
-            raise ValueError("Bundle manifest must describe at least one member.")
-        if len(self.members) > _MAX_BUNDLE_MEMBERS:
-            raise ValueError("Bundle manifest exceeds the allowed member count.")
-        paths = tuple(member.path for member in self.members)
-        if len(set(paths)) != len(paths):
-            raise ValueError("Bundle manifest member paths must be unique.")
-
-        project_members = tuple(
-            member for member in self.members if member.member_kind == "project_manifest"
-        )
-        if len(project_members) != 1:
-            raise ValueError("Bundle manifest must contain exactly one project manifest member.")
-
+            raise ValueError("bundle manifest must describe payload members.")
+        paths = tuple(item.path for item in self.members)
+        if paths != tuple(sorted(paths)):
+            raise ValueError("bundle manifest members must use deterministic path order.")
+        _reject_path_collisions(paths)
+        project_count = sum(item.member_kind == "project_manifest" for item in self.members)
+        if project_count != 1:
+            raise ValueError("bundle must contain exactly one project manifest.")
         artifact_ids = tuple(
-            member.artifact_id
-            for member in self.members
-            if member.member_kind == "artifact" and member.artifact_id is not None
-        )
-        provenance_ids = tuple(
-            member.provenance_id
-            for member in self.members
-            if member.member_kind == "provenance" and member.provenance_id is not None
+            cast(str, item.artifact_id) for item in self.members if item.member_kind == "artifact"
         )
         if len(set(artifact_ids)) != len(artifact_ids):
-            raise ValueError("Bundle artifact IDs must be unique.")
+            raise ValueError("bundle artifact IDs must be unique.")
+        provenance_ids = tuple(
+            cast(str, item.provenance_id)
+            for item in self.members
+            if item.member_kind == "provenance"
+        )
         if len(set(provenance_ids)) != len(provenance_ids):
-            raise ValueError("Bundle provenance IDs must be unique.")
-        missing_inputs = set(self.portable_input_artifact_ids) - set(artifact_ids)
-        if missing_inputs:
-            missing = ", ".join(sorted(missing_inputs))
-            raise ValueError(
-                f"portable_input_artifact_ids reference unknown bundle artifacts: {missing}."
-            )
-        total_size = sum(member.size_bytes for member in self.members)
-        if total_size > _MAX_BUNDLE_TOTAL_BYTES:
-            raise ValueError("Bundle manifest exceeds the allowed total payload size.")
+            raise ValueError("bundle provenance IDs must be unique.")
+        if self.mode is BundleMode.PORTABLE and self.unresolved_input_artifact_ids:
+            raise ValueError("portable bundles cannot declare unresolved inputs.")
+        if self.mode is BundleMode.PORTABLE and not set(self.input_artifact_ids) <= set(
+            artifact_ids
+        ):
+            raise ValueError("portable bundles must contain every explicit input artifact.")
+        if self.mode is BundleMode.REFERENCED and (
+            self.unresolved_input_artifact_ids != self.input_artifact_ids
+        ):
+            raise ValueError("referenced bundles must report every explicit input for relinking.")
+        if self.mode is BundleMode.REFERENCED and set(self.input_artifact_ids) & set(artifact_ids):
+            raise ValueError("referenced bundles must omit every explicit input artifact.")
         return self
 
 
@@ -156,138 +199,232 @@ class ProjectBundle:
     manifest: ProjectBundleManifest
 
 
+@dataclass(frozen=True)
+class ImportedProjectBundle:
+    store: ProjectStore
+    mode: BundleMode
+    unresolved_input_artifact_ids: tuple[str, ...]
+
+    @property
+    def relink_required(self) -> bool:
+        return bool(self.unresolved_input_artifact_ids)
+
+    @property
+    def manifest(self) -> ProjectManifest:
+        return self.store.manifest
+
+    def resolve_artifact(self, artifact_id: str) -> Path:
+        return self.store.resolve_artifact(artifact_id)
+
+    def resolve_provenance(self, provenance_id: str) -> Path:
+        return self.store.resolve_provenance(provenance_id)
+
+
+@dataclass(frozen=True)
+class _SourceEntry:
+    path: str
+    source: Path
+    member_kind: Literal["project_manifest", "artifact", "provenance", "audit"]
+    sha256: str
+    size_bytes: int
+    artifact_id: str | None = None
+    provenance_id: str | None = None
+
+    def to_member(self) -> BundleMember:
+        return BundleMember(
+            path=self.path,
+            sha256=self.sha256,
+            size_bytes=self.size_bytes,
+            member_kind=self.member_kind,
+            artifact_id=self.artifact_id,
+            provenance_id=self.provenance_id,
+        )
+
+
 def create_project_bundle(
     store: ProjectStore,
     destination: Path,
     *,
-    portable_input_artifact_ids: tuple[str, ...] = (),
+    mode: BundleMode,
+    input_artifact_ids: tuple[str, ...],
 ) -> ProjectBundle:
-    try:
-        artifact_ids = {item.artifact_id for item in store.manifest.artifacts}
-        unknown_inputs = set(portable_input_artifact_ids) - artifact_ids
-        if unknown_inputs:
-            missing = ", ".join(sorted(unknown_inputs))
-            raise ProjectBundleError(f"Unknown portable_input_artifact_ids: {missing}.")
-
-        archive_entries = _collect_archive_entries(store)
-        members = tuple(
-            BundleMember(
-                path=cast(str, entry["path"]),
-                sha256=_sha256_hex(cast(bytes, entry["payload"])),
-                size_bytes=len(cast(bytes, entry["payload"])),
-                member_kind=cast(
-                    Literal["project_manifest", "artifact", "provenance"],
-                    entry["kind"],
-                ),
-                artifact_id=cast(str | None, entry.get("artifact_id")),
-                provenance_id=cast(str | None, entry.get("provenance_id")),
-            )
-            for entry in archive_entries
-        )
-        manifest = ProjectBundleManifest(
-            portable_input_artifact_ids=portable_input_artifact_ids,
-            members=members,
-        )
-        destination_path = Path(destination).resolve()
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_archive(destination_path, manifest, archive_entries)
-        return ProjectBundle(path=destination_path, manifest=manifest)
-    except OSError as exc:
-        raise ProjectBundleError(f"Failed to read bundle member: {exc}") from exc
+    if not isinstance(mode, BundleMode):
+        raise ProjectBundleError("mode must be an explicit BundleMode value.")
+    normalized_inputs = _validate_explicit_inputs(store, input_artifact_ids)
+    entries = _collect_source_entries(store, mode, normalized_inputs)
+    unresolved = normalized_inputs if mode is BundleMode.REFERENCED else ()
+    manifest = ProjectBundleManifest(
+        mode=mode,
+        input_artifact_ids=normalized_inputs,
+        unresolved_input_artifact_ids=unresolved,
+        members=tuple(entry.to_member() for entry in entries),
+    )
+    destination_path = Path(destination).resolve()
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_archive(destination_path, manifest, entries)
+    return ProjectBundle(path=destination_path, manifest=manifest)
 
 
-def import_project_bundle(bundle_path: Path, destination_root: Path) -> ProjectStore:
-    archive_path = Path(bundle_path).resolve()
+def import_project_bundle(
+    bundle_path: Path,
+    destination_root: Path,
+    *,
+    limits: BundleLimits | None = None,
+) -> ImportedProjectBundle:
+    active_limits = limits or BundleLimits()
+    archive_path = _require_archive_source(Path(bundle_path), active_limits)
     destination = Path(destination_root).resolve()
-    if destination.exists() and any(destination.iterdir()):
-        raise ProjectBundleError(f"Import destination '{destination}' must be empty.")
-    destination.mkdir(parents=True, exist_ok=True)
-
+    if destination.exists():
+        raise ProjectBundleError(f"Import destination '{destination}' must not exist.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp_root = Path(
+        tempfile.mkdtemp(prefix=f".{destination.name}-import-", dir=destination.parent)
+    )
     try:
-        with zipfile.ZipFile(archive_path) as archive:
-            manifest = _read_bundle_manifest(archive)
-            expected_names = {
-                BUNDLE_MANIFEST_FILENAME,
-                *(member.path for member in manifest.members),
-            }
-            actual_names = set(archive.namelist())
-            if actual_names != expected_names:
-                missing = sorted(expected_names - actual_names)
-                extra = sorted(actual_names - expected_names)
-                raise ProjectBundleError(
-                    f"Bundle members do not match manifest (missing={missing}, extra={extra})."
-                )
-            for member in manifest.members:
-                payload = archive.read(member.path)
-                _verify_member(member, payload)
-                target = _resolve_destination(destination, member.path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(payload)
-    except OSError as exc:
+        manifest = _extract_validated_archive(archive_path, temp_root, active_limits)
+        store = ProjectStore.open(temp_root)
+        _validate_extracted_project(store, manifest)
+        if destination.exists():
+            raise ProjectBundleError(f"Import destination '{destination}' appeared during import.")
+        os.replace(temp_root, destination)
+        _fsync_directory(destination.parent)
+        imported_store = ProjectStore.open(destination)
+        return ImportedProjectBundle(
+            store=imported_store,
+            mode=manifest.mode,
+            unresolved_input_artifact_ids=manifest.unresolved_input_artifact_ids,
+        )
+    except ProjectBundleError:
+        _remove_temp_tree(temp_root)
+        raise
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        _remove_temp_tree(temp_root)
         raise ProjectBundleError(f"Failed to import bundle '{archive_path}': {exc}") from exc
-    except zipfile.BadZipFile as exc:
-        raise ProjectBundleError(f"Bundle '{archive_path}' is not a valid ZIP archive.") from exc
-
-    try:
-        return ProjectStore.open(destination)
     except Exception as exc:
+        _remove_temp_tree(temp_root)
         raise ProjectBundleError(
             f"Imported bundle '{archive_path}' is not a valid project."
         ) from exc
 
 
-def _collect_archive_entries(store: ProjectStore) -> tuple[dict[str, object], ...]:
-    entries: list[dict[str, object]] = [
-        {
-            "path": PROJECT_MANIFEST_FILENAME,
-            "payload": store.manifest_path.read_bytes(),
-            "kind": "project_manifest",
-        }
+def _validate_explicit_inputs(store: ProjectStore, values: tuple[str, ...]) -> tuple[str, ...]:
+    normalized = tuple(item.strip() for item in values)
+    if any(not item for item in normalized) or len(set(normalized)) != len(normalized):
+        raise ProjectBundleError("input_artifact_ids must be non-empty unique values.")
+    known = {item.artifact_id for item in store.manifest.artifacts}
+    unknown = set(normalized) - known
+    if unknown:
+        raise ProjectBundleError(f"Unknown input_artifact_ids: {', '.join(sorted(unknown))}.")
+    return normalized
+
+
+def _collect_source_entries(
+    store: ProjectStore,
+    mode: BundleMode,
+    inputs: tuple[str, ...],
+) -> tuple[_SourceEntry, ...]:
+    specs: list[tuple[str, Path, str, str | None, str | None]] = [
+        (PROJECT_MANIFEST_FILENAME, store.manifest_path, "project_manifest", None, None)
     ]
-    for artifact in store.manifest.artifacts:
-        payload = store.resolve_artifact(artifact.artifact_id).read_bytes()
-        entries.append(
-            {
-                "path": artifact.locator,
-                "payload": payload,
-                "kind": "artifact",
-                "artifact_id": artifact.artifact_id,
-            }
+    omitted = set(inputs) if mode is BundleMode.REFERENCED else set()
+    for item in store.manifest.artifacts:
+        if item.artifact_id not in omitted:
+            specs.append(
+                (item.locator, store.root / item.locator, "artifact", item.artifact_id, None)
+            )
+    for item in store.manifest.provenance_references:
+        specs.append(
+            (item.locator, store.root / item.locator, "provenance", None, item.provenance_id)
         )
-    for provenance in store.manifest.provenance_references:
-        payload = store.resolve_provenance(provenance.provenance_id).read_bytes()
-        entries.append(
-            {
-                "path": provenance.locator,
-                "payload": payload,
-                "kind": "provenance",
-                "provenance_id": provenance.provenance_id,
-            }
-        )
-    return tuple(sorted(entries, key=lambda item: cast(str, item["path"])))
+    audit_path = store.root / AUDIT_LOG_FILENAME
+    if audit_path.exists() or audit_path.is_symlink():
+        specs.append((AUDIT_LOG_FILENAME, audit_path, "audit", None, None))
+    try:
+        _reject_path_collisions(tuple(item[0] for item in specs))
+    except ValueError as exc:
+        raise ProjectBundleError(str(exc)) from exc
+    entries = tuple(_source_entry(store.root, *item) for item in specs)
+    return tuple(sorted(entries, key=lambda item: item.path))
+
+
+def _source_entry(
+    root: Path,
+    path: str,
+    source: Path,
+    kind: str,
+    artifact_id: str | None,
+    provenance_id: str | None,
+) -> _SourceEntry:
+    validate_relative_locator(path)
+    checked = _require_regular_source(root, source, path)
+    digest, size_bytes = _hash_file(checked)
+    return _SourceEntry(
+        path=path,
+        source=checked,
+        member_kind=cast(Literal["project_manifest", "artifact", "provenance", "audit"], kind),
+        sha256=digest,
+        size_bytes=size_bytes,
+        artifact_id=artifact_id,
+        provenance_id=provenance_id,
+    )
+
+
+def _require_regular_source(root: Path, source: Path, label: str) -> Path:
+    root = root.resolve()
+    raw = source if source.is_absolute() else root / source
+    try:
+        relative = raw.relative_to(root)
+    except ValueError as exc:
+        raise ProjectBundleError(f"Bundle source '{label}' escapes project root.") from exc
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ProjectBundleError(f"Bundle source '{label}' must not be symlinked.")
+    try:
+        metadata = raw.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise ProjectBundleError(f"Bundle source '{label}' is unavailable: {exc}") from exc
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ProjectBundleError(f"Bundle source '{label}' must be a regular file.")
+    return raw
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
+    digest = sha256()
+    size = 0
+    try:
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(_CHUNK_BYTES), b""):
+                size += len(chunk)
+                digest.update(chunk)
+    except OSError as exc:
+        raise ProjectBundleError(f"Failed to read bundle source '{path}': {exc}") from exc
+    return digest.hexdigest(), size
 
 
 def _write_archive(
     destination: Path,
     manifest: ProjectBundleManifest,
-    entries: tuple[dict[str, object], ...],
+    entries: tuple[_SourceEntry, ...],
 ) -> None:
+    manifest_payload = _canonical_json_bytes(manifest.model_dump(mode="json"))
+    manifest_digest = sha256(manifest_payload).hexdigest().encode("ascii")
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w+b",
+            "w+b",
             delete=False,
             dir=destination.parent,
             prefix=f".{destination.stem}_",
             suffix=destination.suffix,
         ) as handle:
             temp_path = Path(handle.name)
-        with zipfile.ZipFile(temp_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for entry in entries:
-                _writestr(archive, cast(str, entry["path"]), cast(bytes, entry["payload"]))
-            manifest_payload = _serialize_json_bytes(manifest.model_dump(mode="json"))
-            _writestr(archive, BUNDLE_MANIFEST_FILENAME, manifest_payload)
+            _populate_archive(cast(BinaryIO, handle), entries, manifest_payload, manifest_digest)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temp_path, destination)
+        _fsync_directory(destination.parent)
     except OSError as exc:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -298,56 +435,265 @@ def _write_archive(
         raise
 
 
-def _writestr(archive: zipfile.ZipFile, path: str, payload: bytes) -> None:
-    info = zipfile.ZipInfo(filename=path, date_time=_ZIP_TIMESTAMP)
+def _populate_archive(
+    handle: BinaryIO,
+    entries: tuple[_SourceEntry, ...],
+    manifest_payload: bytes,
+    manifest_digest: bytes,
+) -> None:
+    by_path = {item.path: item for item in entries}
+    names = sorted((*by_path, BUNDLE_MANIFEST_FILENAME))
+    with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in names:
+            if name == BUNDLE_MANIFEST_FILENAME:
+                _write_bytes_member(archive, name, manifest_payload)
+            else:
+                _write_file_member(archive, by_path[name])
+        archive.comment = _COMMENT_PREFIX + manifest_digest
+
+
+def _zip_info(path: str) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(path, _ZIP_TIMESTAMP)
     info.compress_type = zipfile.ZIP_DEFLATED
-    archive.writestr(info, payload)
+    info.create_system = 0
+    info.external_attr = 0
+    return info
 
 
-def _read_bundle_manifest(archive: zipfile.ZipFile) -> ProjectBundleManifest:
+def _write_bytes_member(archive: zipfile.ZipFile, path: str, payload: bytes) -> None:
+    with archive.open(_zip_info(path), "w") as target:
+        target.write(payload)
+
+
+def _write_file_member(archive: zipfile.ZipFile, entry: _SourceEntry) -> None:
+    digest = sha256()
+    size = 0
+    with entry.source.open("rb") as source, archive.open(_zip_info(entry.path), "w") as target:
+        for chunk in iter(lambda: source.read(_CHUNK_BYTES), b""):
+            target.write(chunk)
+            digest.update(chunk)
+            size += len(chunk)
+    if size != entry.size_bytes or not hmac.compare_digest(digest.hexdigest(), entry.sha256):
+        raise ProjectBundleError(f"Bundle source '{entry.path}' changed during export.")
+
+
+def _require_archive_source(path: Path, limits: BundleLimits) -> Path:
+    archive = path.resolve()
+    if path.is_symlink() or not archive.is_file():
+        raise ProjectBundleError(f"Bundle '{path}' must be a regular, non-symlink file.")
+    if archive.stat().st_size > limits.max_archive_bytes:
+        raise ProjectBundleError("Bundle exceeds configured archive byte limit.")
+    return archive
+
+
+def _extract_validated_archive(
+    archive_path: Path,
+    temp_root: Path,
+    limits: BundleLimits,
+) -> ProjectBundleManifest:
     try:
-        payload = archive.read(BUNDLE_MANIFEST_FILENAME)
-    except KeyError as exc:
-        raise ProjectBundleError("Bundle does not contain bundle_manifest.json.") from exc
+        with zipfile.ZipFile(archive_path) as archive:
+            infos = _validate_archive_table(archive.infolist(), limits)
+            manifest_payload = _read_manifest_payload(archive, infos, limits)
+            manifest = _parse_manifest(manifest_payload, archive.comment)
+            _require_exact_member_set(infos, manifest)
+            for member in manifest.members:
+                _extract_member(archive, infos[member.path], member, temp_root, limits)
+            return manifest
+    except zipfile.BadZipFile as exc:
+        raise ProjectBundleError(f"Bundle '{archive_path}' is not a valid ZIP archive.") from exc
+
+
+def _validate_archive_table(
+    info_list: list[zipfile.ZipInfo], limits: BundleLimits
+) -> dict[str, zipfile.ZipInfo]:
+    if len(info_list) > limits.max_members:
+        raise ProjectBundleError("Bundle exceeds configured member-count limit.")
+    names = tuple(item.filename for item in info_list)
+    if len(set(names)) != len(names):
+        raise ProjectBundleError("Bundle contains duplicate member names.")
+    try:
+        _reject_path_collisions(names)
+    except ValueError as exc:
+        raise ProjectBundleError(str(exc)) from exc
+    total = 0
+    for info in info_list:
+        _validate_zip_info(info, limits)
+        total += info.file_size
+        if total > limits.max_total_uncompressed_bytes:
+            raise ProjectBundleError("Bundle exceeds total uncompressed-byte limit.")
+    return {item.filename: item for item in info_list}
+
+
+def _validate_zip_info(info: zipfile.ZipInfo, limits: BundleLimits) -> None:
+    if "\x00" in info.orig_filename or info.orig_filename != info.filename:
+        raise ProjectBundleError("Bundle member name contains a forbidden NUL character.")
+    try:
+        validate_relative_locator(info.filename)
+    except ValueError as exc:
+        raise ProjectBundleError(
+            f"Bundle member '{info.filename}' has an invalid portable path."
+        ) from exc
+    if len(info.filename.encode("utf-8")) > limits.max_path_bytes:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' exceeds the path-length limit.")
+    if info.is_dir():
+        raise ProjectBundleError(f"Bundle member '{info.filename}' must not be a directory.")
+    if info.flag_bits & 0x1:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' must not be encrypted.")
+    if info.compress_type not in _SUPPORTED_COMPRESSION:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' uses unsupported compression.")
+    unix_mode = info.external_attr >> 16
+    file_type = stat.S_IFMT(unix_mode)
+    if file_type not in {0, stat.S_IFREG}:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' is not a regular file.")
+    if info.file_size > limits.max_member_bytes:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' exceeds its byte limit.")
+    ratio = info.file_size / max(info.compress_size, 1)
+    if ratio > limits.max_compression_ratio:
+        raise ProjectBundleError(
+            f"Bundle member '{info.filename}' exceeds compression-ratio limit."
+        )
+
+
+def _read_manifest_payload(
+    archive: zipfile.ZipFile,
+    infos: dict[str, zipfile.ZipInfo],
+    limits: BundleLimits,
+) -> bytes:
+    info = infos.get(BUNDLE_MANIFEST_FILENAME)
+    if info is None:
+        raise ProjectBundleError("Bundle does not contain bundle_manifest.json.")
+    return _read_bounded(archive, info, limits.max_member_bytes)
+
+
+def _parse_manifest(payload: bytes, comment: bytes) -> ProjectBundleManifest:
+    expected_comment = _COMMENT_PREFIX + sha256(payload).hexdigest().encode("ascii")
+    if not hmac.compare_digest(comment, expected_comment):
+        raise ProjectBundleError("Bundle manifest SHA-256 mismatch.")
     try:
         data = _strict_json_object(payload.decode("utf-8", errors="strict"))
         return ProjectBundleManifest.model_validate(data)
+    except ProjectBundleError:
+        raise
     except Exception as exc:
         raise ProjectBundleError(f"Bundle manifest is invalid: {exc}") from exc
 
 
-def _verify_member(member: BundleMember, payload: bytes) -> None:
-    observed_digest = _sha256_hex(payload)
-    if observed_digest != member.sha256:
+def _require_exact_member_set(
+    infos: dict[str, zipfile.ZipInfo], manifest: ProjectBundleManifest
+) -> None:
+    expected = {BUNDLE_MANIFEST_FILENAME, *(item.path for item in manifest.members)}
+    actual = set(infos)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
         raise ProjectBundleError(
-            f"SHA-256 mismatch for bundle member '{member.path}': "
-            f"expected {member.sha256}, observed {observed_digest}."
-        )
-    if len(payload) != member.size_bytes:
-        raise ProjectBundleError(
-            f"Size mismatch for bundle member '{member.path}': "
-            f"expected {member.size_bytes}, observed {len(payload)}."
+            f"Bundle has missing or unlisted members: missing={missing}, unlisted={extra}."
         )
 
 
-def _resolve_destination(root: Path, relative_path: str) -> Path:
-    target = (root / Path(*relative_path.split("/"))).resolve(strict=False)
+def _extract_member(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    member: BundleMember,
+    root: Path,
+    limits: BundleLimits,
+) -> None:
+    target = root.joinpath(*member.path.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = sha256()
+    observed = 0
     try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ProjectBundleError(f"Bundle member '{relative_path}' escapes import root.") from exc
-    return target
+        with archive.open(info) as source, target.open("xb") as output:
+            for chunk in iter(lambda: source.read(_CHUNK_BYTES), b""):
+                observed += len(chunk)
+                if observed > member.size_bytes or observed > limits.max_member_bytes:
+                    raise ProjectBundleError(
+                        f"Bundle member '{member.path}' exceeded declared size."
+                    )
+                output.write(chunk)
+                digest.update(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+    except zipfile.BadZipFile as exc:
+        raise ProjectBundleError(f"Bundle member '{member.path}' failed CRC validation.") from exc
+    if observed != member.size_bytes:
+        raise ProjectBundleError(f"Size mismatch for bundle member '{member.path}'.")
+    if not hmac.compare_digest(digest.hexdigest(), member.sha256):
+        raise ProjectBundleError(f"SHA-256 mismatch for bundle member '{member.path}'.")
 
 
-def _serialize_json_bytes(payload: object) -> bytes:
-    text = json.dumps(
-        payload,
-        ensure_ascii=False,
-        allow_nan=False,
-        indent=2,
-        sort_keys=True,
+def _read_bounded(archive: zipfile.ZipFile, info: zipfile.ZipInfo, maximum: int) -> bytes:
+    chunks: list[bytes] = []
+    observed = 0
+    try:
+        with archive.open(info) as source:
+            for chunk in iter(lambda: source.read(min(_CHUNK_BYTES, maximum + 1)), b""):
+                observed += len(chunk)
+                if observed > maximum:
+                    raise ProjectBundleError(
+                        f"Bundle member '{info.filename}' exceeds its byte limit."
+                    )
+                chunks.append(chunk)
+    except zipfile.BadZipFile as exc:
+        raise ProjectBundleError(f"Bundle member '{info.filename}' failed CRC validation.") from exc
+    return b"".join(chunks)
+
+
+def _validate_extracted_project(store: ProjectStore, manifest: ProjectBundleManifest) -> None:
+    project_artifacts = {item.artifact_id: item for item in store.manifest.artifacts}
+    declared_artifacts = {
+        cast(str, item.artifact_id): item
+        for item in manifest.members
+        if item.member_kind == "artifact"
+    }
+    input_ids = set(manifest.input_artifact_ids)
+    if not input_ids <= set(project_artifacts):
+        raise ProjectBundleError("Bundle input IDs are not declared by project.json.")
+    expected_artifacts = set(project_artifacts)
+    if manifest.mode is BundleMode.REFERENCED:
+        expected_artifacts -= input_ids
+    if set(declared_artifacts) != expected_artifacts:
+        raise ProjectBundleError("Bundle artifact membership does not match project.json.")
+    for artifact_id, member in declared_artifacts.items():
+        if member.path != project_artifacts[artifact_id].locator:
+            raise ProjectBundleError("Bundle artifact path does not match project.json.")
+    _validate_provenance_members(store, manifest)
+    if manifest.mode is BundleMode.PORTABLE:
+        for artifact_id in manifest.input_artifact_ids:
+            path = store.resolve_artifact(artifact_id)
+            if not path.is_file() or path.is_symlink():
+                raise ProjectBundleError(f"Portable input '{artifact_id}' is missing after import.")
+
+
+def _validate_provenance_members(store: ProjectStore, manifest: ProjectBundleManifest) -> None:
+    expected = {item.provenance_id: item.locator for item in store.manifest.provenance_references}
+    observed = {
+        cast(str, item.provenance_id): item.path
+        for item in manifest.members
+        if item.member_kind == "provenance"
+    }
+    if observed != expected:
+        raise ProjectBundleError("Bundle provenance membership does not match project.json.")
+
+
+def _reject_path_collisions(paths: tuple[str, ...]) -> None:
+    observed: dict[str, str] = {}
+    for path in paths:
+        key = unicodedata.normalize("NFC", path).casefold()
+        prior = observed.get(key)
+        if prior is not None:
+            raise ValueError(f"portable path collision between '{prior}' and '{path}'.")
+        observed[key] = path
+
+
+def _canonical_json_bytes(payload: object) -> bytes:
+    return (
+        json.dumps(
+            payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        + b"\n"
     )
-    return f"{text}\n".encode()
 
 
 def _strict_json_object(text: str) -> dict[str, object]:
@@ -363,23 +709,38 @@ def _strict_json_object(text: str) -> dict[str, object]:
         return result
 
     decoded = json.loads(
-        text,
-        parse_constant=_reject_constant,
-        object_pairs_hook=_reject_duplicates,
+        text, parse_constant=_reject_constant, object_pairs_hook=_reject_duplicates
     )
     if not isinstance(decoded, Mapping):
-        raise TypeError("bundle payload must be a JSON object")
+        raise TypeError("bundle manifest must be a JSON object")
     return cast(dict[str, object], decoded)
 
 
-def _sha256_hex(payload: bytes) -> str:
-    return sha256(payload).hexdigest()
+def _fsync_directory(directory: Path) -> None:
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def _remove_temp_tree(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
 
 
 __all__ = [
     "BUNDLE_MANIFEST_FILENAME",
     "BUNDLE_SCHEMA_VERSION",
+    "BundleLimits",
     "BundleMember",
+    "BundleMode",
+    "ImportedProjectBundle",
     "ProjectBundle",
     "ProjectBundleError",
     "ProjectBundleManifest",

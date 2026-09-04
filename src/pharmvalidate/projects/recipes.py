@@ -1,22 +1,73 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Hashable, Mapping
+from copy import deepcopy
 from pathlib import Path
-from typing import cast
+from typing import Any, Self, cast
 
+import yaml
 from pydantic import Field, field_serializer, field_validator
+from yaml.events import (
+    AliasEvent,
+    CollectionEndEvent,
+    CollectionStartEvent,
+    ScalarEvent,
+)
+from yaml.nodes import MappingNode
 
 from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 from pharmvalidate.version import __version__
 
 RECIPE_SCHEMA_VERSION = 1
+_MAX_RECIPE_BYTES = 1024 * 1024
+_MAX_YAML_DEPTH = 64
+_MAX_YAML_NODES = 10_000
 _MODULE_ID = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _UUID = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-"
+    r"[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+_IDENTITY_KEYS = frozenset(
+    {
+        "artifact_id",
+        "artifact_ids",
+        "project_id",
+        "project_ids",
+        "provenance_id",
+        "provenance_ids",
+        "run_id",
+        "run_ids",
+        "warning_id",
+        "warning_ids",
+    }
+)
+
+
+class _RecipeSafeLoader(yaml.SafeLoader):
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Hashable, Any]:
+        if not isinstance(node, MappingNode):
+            raise ValueError("YAML mapping node is invalid.")
+        result: dict[Hashable, Any] = {}
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise ValueError("YAML merge keys are forbidden.")
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise ValueError("YAML mapping keys must be strings.")
+            if key in result:
+                raise ValueError(f"duplicate YAML key '{key}'")
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
+class _RecipeSafeDumper(yaml.SafeDumper):
+    def ignore_aliases(self, data: object) -> bool:
+        return True
 
 
 class AnalysisRecipe(FrozenDomainModel):
@@ -24,7 +75,6 @@ class AnalysisRecipe(FrozenDomainModel):
     application_version: str = __version__
     name: str
     module_ids: tuple[str, ...]
-    input_artifact_ids: tuple[str, ...] = ()
     config: Mapping[str, object] = Field(default_factory=dict)
 
     @field_validator("schema_version", mode="before")
@@ -55,22 +105,10 @@ class AnalysisRecipe(FrozenDomainModel):
         if not value:
             raise ValueError("module_ids must not be empty.")
         normalized = tuple(item.strip() for item in value)
-        if any(not item for item in normalized):
-            raise ValueError("module_ids must not contain empty values.")
-        if len(set(normalized)) != len(normalized):
-            raise ValueError("module_ids must be unique.")
         if any(_MODULE_ID.fullmatch(item) is None for item in normalized):
             raise ValueError("module_ids must use stable lowercase dotted identifiers.")
-        return normalized
-
-    @field_validator("input_artifact_ids")
-    @classmethod
-    def _validate_artifact_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        normalized = tuple(item.strip() for item in value)
-        if any(not item for item in normalized):
-            raise ValueError("input_artifact_ids must not contain empty values.")
         if len(set(normalized)) != len(normalized):
-            raise ValueError("input_artifact_ids must be unique.")
+            raise ValueError("module_ids must be unique while retaining their declared order.")
         return normalized
 
     @field_validator("config", mode="before")
@@ -89,40 +127,67 @@ class AnalysisRecipe(FrozenDomainModel):
     def _serialize_config(self, value: Mapping[str, object]) -> object:
         return thaw_json_value(value)
 
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        payload = self.model_dump(mode="python", round_trip=True)
+        if update:
+            payload = {**payload, **dict(update)}
+        if deep:
+            payload = deepcopy(payload)
+        return type(self).model_validate(payload)
+
     def to_json(self) -> str:
-        return _serialize_payload(self.model_dump(mode="json"))
+        return _serialize_json(self.model_dump(mode="json"))
 
     @classmethod
     def from_json(cls, text: str) -> AnalysisRecipe:
+        _check_text_size(text)
         return cls.model_validate(_strict_json_object(text))
 
     def to_yaml(self) -> str:
-        return self.to_json()
+        return yaml.dump(
+            self.model_dump(mode="json"),
+            Dumper=_RecipeSafeDumper,
+            allow_unicode=True,
+            default_flow_style=False,
+            sort_keys=True,
+            width=1000,
+        ).rstrip("\n")
 
     @classmethod
     def from_yaml(cls, text: str) -> AnalysisRecipe:
-        return cls.from_json(text)
+        return cls.model_validate(_strict_yaml_object(text))
 
 
 def save_recipe(path: Path, recipe: AnalysisRecipe) -> Path:
     destination = Path(path).resolve()
-    if destination.suffix.lower() == ".json":
+    suffix = destination.suffix.lower()
+    if suffix == ".json":
         payload = recipe.to_json()
-    elif destination.suffix.lower() in {".yaml", ".yml"}:
+    elif suffix in {".yaml", ".yml"}:
         payload = recipe.to_yaml()
     else:
         raise ValueError("Recipe files must use .json, .yaml, or .yml extensions.")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(f"{payload}\n", encoding="utf-8")
+    _atomic_write(destination, payload.rstrip("\n").encode("utf-8") + b"\n")
     return destination
 
 
 def load_recipe(path: Path) -> AnalysisRecipe:
     source = Path(path).resolve()
-    payload = source.read_text(encoding="utf-8", errors="strict")
-    if source.suffix.lower() == ".json":
+    try:
+        if source.stat().st_size > _MAX_RECIPE_BYTES:
+            raise ValueError("Recipe exceeds configured byte limit.")
+        payload = source.read_text(encoding="utf-8", errors="strict")
+    except OSError:
+        raise
+    suffix = source.suffix.lower()
+    if suffix == ".json":
         return AnalysisRecipe.from_json(payload)
-    if source.suffix.lower() in {".yaml", ".yml"}:
+    if suffix in {".yaml", ".yml"}:
         return AnalysisRecipe.from_yaml(payload)
     raise ValueError("Recipe files must use .json, .yaml, or .yml extensions.")
 
@@ -132,6 +197,9 @@ def _reject_recipe_value(value: object, *, location: str) -> None:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ValueError(f"{location} keys must be strings.")
+            normalized_key = _normalize_key(key)
+            if normalized_key in _IDENTITY_KEYS or normalized_key.endswith("_uuid"):
+                raise ValueError(f"{location}.{key} is a project-specific identity key.")
             _reject_recipe_value(item, location=f"{location}.{key}")
         return
     if isinstance(value, tuple | list):
@@ -139,18 +207,26 @@ def _reject_recipe_value(value: object, *, location: str) -> None:
             _reject_recipe_value(item, location=f"{location}[{index}]")
         return
     if isinstance(value, str):
-        normalized = value.strip()
-        if not normalized:
-            return
-        if normalized.startswith("/") or normalized.startswith("\\\\") or _WINDOWS_DRIVE.match(
-            normalized
-        ):
-            raise ValueError(f"{location} must not contain absolute path values.")
-        if _UUID.fullmatch(normalized):
-            raise ValueError(f"{location} must not contain project-specific UUID values.")
+        _reject_recipe_string(value, location=location)
 
 
-def _serialize_payload(payload: object) -> str:
+def _normalize_key(value: str) -> str:
+    return "_".join(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
+def _reject_recipe_string(value: str, *, location: str) -> None:
+    normalized = value.strip()
+    if not normalized:
+        return
+    if normalized.casefold().startswith("file:"):
+        raise ValueError(f"{location} must not contain a file URI.")
+    if normalized.startswith(("/", "\\")) or _WINDOWS_DRIVE.match(normalized):
+        raise ValueError(f"{location} must not contain absolute path values.")
+    if _UUID.fullmatch(normalized):
+        raise ValueError(f"{location} must not contain project-specific UUID values.")
+
+
+def _serialize_json(payload: object) -> str:
     return json.dumps(
         payload,
         ensure_ascii=False,
@@ -173,13 +249,93 @@ def _strict_json_object(text: str) -> dict[str, object]:
         return result
 
     decoded = json.loads(
-        text,
-        parse_constant=_reject_constant,
-        object_pairs_hook=_reject_duplicates,
+        text, parse_constant=_reject_constant, object_pairs_hook=_reject_duplicates
     )
     if not isinstance(decoded, Mapping):
         raise TypeError("recipe payload must be a JSON object")
     return cast(dict[str, object], decoded)
+
+
+def _strict_yaml_object(text: str) -> dict[str, object]:
+    _check_text_size(text)
+    _scan_yaml_events(text)
+    loader = _RecipeSafeLoader(text)
+    try:
+        decoded = loader.get_single_data()
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Recipe YAML is invalid: {exc}") from exc
+    finally:
+        loader.dispose()
+    if not isinstance(decoded, Mapping):
+        raise ValueError("Recipe YAML must have a mapping root.")
+    return cast(dict[str, object], decoded)
+
+
+def _check_text_size(text: str) -> None:
+    if len(text.encode("utf-8")) > _MAX_RECIPE_BYTES:
+        raise ValueError("Recipe exceeds configured byte limit.")
+
+
+def _scan_yaml_events(text: str) -> None:
+    depth = 0
+    nodes = 0
+    try:
+        for event in yaml.parse(text, Loader=_RecipeSafeLoader):
+            if isinstance(event, AliasEvent) or (
+                isinstance(event, ScalarEvent | CollectionStartEvent) and event.anchor is not None
+            ):
+                raise ValueError("YAML anchors or aliases are forbidden.")
+            if isinstance(event, ScalarEvent | CollectionStartEvent) and event.tag is not None:
+                raise ValueError("explicit YAML tags are forbidden.")
+            if isinstance(event, CollectionStartEvent):
+                depth += 1
+                nodes += 1
+                if depth > _MAX_YAML_DEPTH:
+                    raise ValueError("Recipe YAML exceeds the depth limit.")
+            elif isinstance(event, CollectionEndEvent):
+                depth -= 1
+            elif isinstance(event, ScalarEvent):
+                nodes += 1
+            if nodes > _MAX_YAML_NODES:
+                raise ValueError("Recipe YAML exceeds the node-count limit.")
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Recipe YAML is invalid: {exc}") from exc
+
+
+def _atomic_write(destination: Path, payload: bytes) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w+b",
+            delete=False,
+            dir=destination.parent,
+            prefix=f".{destination.stem}_",
+            suffix=destination.suffix,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, destination)
+        _fsync_directory(destination.parent)
+    except Exception:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
 
 
 __all__ = [

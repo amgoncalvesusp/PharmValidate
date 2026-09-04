@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
+import pharmvalidate.projects.recipes as recipes_module
 from pharmvalidate.projects.recipes import AnalysisRecipe, load_recipe, save_recipe
 
 
@@ -12,7 +15,6 @@ def _recipe() -> AnalysisRecipe:
     return AnalysisRecipe(
         name="ROC validation recipe",
         module_ids=("datasets.import", "validation.roc"),
-        input_artifact_ids=("input-dataset", "roc-results"),
         config={
             "scoring": {"direction": "higher_is_better"},
             "thresholds": [0.1, 0.5, 1.0],
@@ -20,9 +22,7 @@ def _recipe() -> AnalysisRecipe:
     )
 
 
-def test_analysis_recipe_json_and_yaml_roundtrip_preserves_normalized_config(
-    tmp_path: Path,
-) -> None:
+def test_analysis_recipe_json_and_real_yaml_roundtrip_is_deterministic(tmp_path: Path) -> None:
     recipe = _recipe()
     json_path = tmp_path / "recipe.json"
     yaml_path = tmp_path / "recipe.yaml"
@@ -30,13 +30,17 @@ def test_analysis_recipe_json_and_yaml_roundtrip_preserves_normalized_config(
     save_recipe(json_path, recipe)
     save_recipe(yaml_path, recipe)
 
-    from_json = load_recipe(json_path)
-    from_yaml = load_recipe(yaml_path)
-
-    assert from_json == recipe
-    assert from_yaml == recipe
+    assert load_recipe(json_path) == recipe
+    assert load_recipe(yaml_path) == recipe
     assert AnalysisRecipe.from_json(recipe.to_json()) == recipe
     assert AnalysisRecipe.from_yaml(recipe.to_yaml()) == recipe
+    assert recipe.to_json() == recipe.to_json()
+    assert recipe.to_yaml() == recipe.to_yaml()
+    assert not recipe.to_yaml().lstrip().startswith("{")
+    assert yaml.safe_load(recipe.to_yaml())["module_ids"] == [
+        "datasets.import",
+        "validation.roc",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -44,31 +48,84 @@ def test_analysis_recipe_json_and_yaml_roundtrip_preserves_normalized_config(
     [
         ({"input_root": "C:/Users/adria/datasets"}, "absolute path"),
         ({"input_root": "/tmp/datasets"}, "absolute path"),
-        ({"run_id": "00000000-0000-4000-8000-000000000018"}, "UUID"),
+        ({"input_root": "\\\\server\\share"}, "absolute path"),
+        ({"input_root": "file:///tmp/datasets"}, "file URI"),
+        ({"value": "00000000-0000-4000-8000-000000000018"}, "UUID"),
+        ({"artifact_id": "portable-looking"}, "identity key"),
+        ({"nested": {"run_ids": ["run-1"]}}, "identity key"),
     ],
 )
-def test_analysis_recipe_rejects_absolute_paths_and_project_specific_uuids(
+def test_analysis_recipe_rejects_project_paths_uris_uuids_and_identity_keys(
     config: dict[str, object],
     message: str,
 ) -> None:
     with pytest.raises(ValidationError, match=message):
-        AnalysisRecipe(
-            name="Unsafe recipe",
-            module_ids=("datasets.import",),
-            input_artifact_ids=("input-dataset",),
-            config=config,
+        AnalysisRecipe(name="Unsafe recipe", module_ids=("datasets.import",), config=config)
+
+
+def test_analysis_recipe_rejects_nonfinite_and_model_copy_bypass() -> None:
+    with pytest.raises(ValidationError, match="finite"):
+        AnalysisRecipe(name="Unsafe", module_ids=("datasets.import",), config={"x": math.nan})
+
+    recipe = _recipe()
+    with pytest.raises(ValidationError, match="absolute path"):
+        recipe.model_copy(update={"config": {"input_root": "/tmp/bypass"}})
+
+
+def test_analysis_recipe_rejects_duplicate_keys_in_json_and_yaml() -> None:
+    with pytest.raises(ValueError, match="duplicate JSON key 'a'"):
+        AnalysisRecipe.from_json(
+            '{"name":"x","module_ids":["datasets.import"],"config":{"a":1,"a":2}}'
+        )
+    with pytest.raises(ValueError, match="duplicate YAML key 'a'"):
+        AnalysisRecipe.from_yaml(
+            "name: x\nmodule_ids: [datasets.import]\nconfig:\n  a: 1\n  a: 2\n"
         )
 
 
-def test_analysis_recipe_rejects_duplicate_keys_on_load(tmp_path: Path) -> None:
-    path = tmp_path / "recipe.json"
-    path.write_text(
-        '{"name":"x","module_ids":["datasets.import"],"config":{"a":1,"a":2}}',
-        encoding="utf-8",
-    )
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ("!!python/object/apply:os.system ['echo unsafe']\n", "explicit YAML tags"),
+        (
+            "name: x\nmodule_ids: [datasets.import]\nconfig: &cfg {a: 1}\ncopy: *cfg\n",
+            "anchors or aliases",
+        ),
+        (
+            "name: x\nmodule_ids: [datasets.import]\nbase: &base {a: 1}\nconfig:\n  <<: *base\n",
+            "anchors or aliases|merge keys",
+        ),
+        ("- name\n- modules\n", "mapping root"),
+    ],
+)
+def test_analysis_recipe_yaml_rejects_unsafe_features(payload: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        AnalysisRecipe.from_yaml(payload)
 
-    with pytest.raises(ValueError, match="duplicate JSON key 'a'"):
-        load_recipe(path)
+
+def test_analysis_recipe_yaml_rejects_excessive_depth() -> None:
+    nested = "value"
+    for _index in range(70):
+        nested = f"[{nested}]"
+    payload = f"name: x\nmodule_ids: [datasets.import]\nconfig:\n  deep: {nested}\n"
+
+    with pytest.raises(ValueError, match="depth limit"):
+        AnalysisRecipe.from_yaml(payload)
+
+
+def test_save_recipe_is_atomic_when_replace_fails(tmp_path: Path, monkeypatch) -> None:
+    destination = tmp_path / "recipe.json"
+    destination.write_text("original", encoding="utf-8")
+
+    def _fail_replace(_source: Path, _destination: Path) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(recipes_module.os, "replace", _fail_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        save_recipe(destination, _recipe())
+
+    assert destination.read_text(encoding="utf-8") == "original"
+    assert not tuple(tmp_path.glob(".recipe_*"))
 
 
 def test_analysis_recipe_rejects_boolean_schema_version() -> None:

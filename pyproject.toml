@@ -16,6 +16,7 @@ maintainers = [
 ]
 dependencies = [
   "pydantic>=2.9,<3.0",
+  "pyyaml>=6.0,<7.0",
 ]
 keywords = ["pharmacophore", "validation", "chemoinformatics", "scientific-python"]
 classifiers = [
