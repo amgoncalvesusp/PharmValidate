@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from enum import Enum
 
 from .models import (
+    BEDROC_METRIC_ID,
     InterpretationInput,
     InterpretationSeverity,
     InterpretationStatement,
@@ -14,6 +15,7 @@ SMALL_ACTIVE_COUNT = 20
 HIGH_OBSERVED_AUC = 0.80
 LARGE_DECOY_TO_ACTIVE_RATIO = 20.0
 WIDE_ROBUSTNESS_INTERVAL = 0.30
+BEDROC_INTERPRETATION_MIDPOINT = 0.50
 MAX_EXTRA_STATEMENTS = 16
 
 
@@ -99,8 +101,9 @@ def _ranking_text(input_data: InterpretationInput, *, has_limitation: bool) -> s
     mixed_reasons = _mixed_evidence_reasons(input_data)
     if mixed_reasons:
         return (
-            f"{values}, evaluated on {population}, provide mixed evidence: {mixed_reasons}; "
-            "the combined results do not support an unqualified discrimination claim."
+            f"{values}, on {counts.active_count}:{counts.decoy_count} active/decoy observations, "
+            f"provide mixed evidence: {mixed_reasons}; no unqualified discrimination claim "
+            "is supported."
         )
     if _has_wide_robustness_interval(input_data):
         return (
@@ -126,9 +129,14 @@ def _mixed_evidence_reasons(input_data: InterpretationInput) -> str:
         item for item in input_data.early_recognition_metrics if ".ef_" in item.metric_id
     )
     if not any(item.value > 1.0 for item in enrichment_factors):
+        reasons.append("EF does not exceed the random-ranking reference of 1")
+    bedroc = next(
+        item for item in input_data.early_recognition_metrics if item.metric_id == BEDROC_METRIC_ID
+    )
+    if bedroc.value < BEDROC_INTERPRETATION_MIDPOINT:
         reasons.append(
-            "the EF/BEDROC early-recognition panel is not jointly supportive because its "
-            "enrichment factors do not exceed the random-ranking reference of 1"
+            f"BEDROC={_number(bedroc.value)} is below the normalized-scale midpoint used only "
+            "as an interpretation guard, not a validation criterion"
         )
     return "; ".join(reasons)
 

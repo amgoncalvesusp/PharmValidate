@@ -167,6 +167,26 @@ def test_contradictory_pr_and_early_enrichment_prevent_separation_claim() -> Non
     assert "robustness.roc_auc.bootstrap_ci95" in overview.evidence_refs
 
 
+def test_low_bedroc_alone_qualifies_otherwise_favorable_metrics() -> None:
+    overview = interpret_validation(
+        _input(
+            auc=0.90,
+            lower=0.75,
+            upper=0.97,
+            pr_value=0.52,
+            ef_value=8.0,
+            bedroc_value=0.01,
+        )
+    )[0]
+
+    assert "mixed" in overview.text
+    assert "BEDROC=0.01" in overview.text
+    assert "normalized-scale midpoint" in overview.text
+    assert "interpretation guard" in overview.text
+    assert "consistent with separation" not in overview.text
+    assert "validated" not in overview.text.casefold()
+
+
 def test_decoy_imbalance_blocks_unqualified_discrimination_claim() -> None:
     warning = WarningEvidence(
         evidence_id="warning.decoy_property_imbalance",
