@@ -96,6 +96,21 @@ def _slow_progress_runner(cancellation_token, emit_progress) -> dict[str, object
     return {"cancelled": False, "prepared_ids": ("parent-001", "parent-002")}
 
 
+def _invalid_result_runner(cancellation_token, emit_progress) -> dict[str, object]:
+    assert cancellation_token.is_cancelled is False
+    return {"unsupported": object()}
+
+
+def _invalid_progress_runner(cancellation_token, emit_progress) -> dict[str, object]:
+    assert cancellation_token.is_cancelled is False
+    emit_progress(
+        completed_units=2,
+        total_units=1,
+        message="Invalid progress",
+    )
+    return {"cancelled": False}
+
+
 def test_job_manager_cancels_queued_job_without_starting_it() -> None:
     manager = JobManager(max_workers=1)
     started_event = threading.Event()
@@ -191,6 +206,17 @@ def test_worker_policy_and_dispatch_resolution_follow_contract(
     )
     assert resolve_dispatch_mode("io.parse", DispatchMode.AUTO) is DispatchMode.THREAD
     assert resolve_dispatch_mode("io.parse", DispatchMode.PROCESS) is DispatchMode.PROCESS
+
+
+def test_submit_resolves_auto_dispatch_before_scheduling() -> None:
+    manager = JobManager(max_workers=1)
+    try:
+        job_id = manager.submit("conformer.batch", _progress_runner)
+        _wait_until(lambda: manager.status(job_id).status is JobStatus.COMPLETED)
+
+        assert manager.status(job_id).dispatch_mode is DispatchMode.PROCESS
+    finally:
+        manager.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -296,3 +322,147 @@ def test_job_manager_status_finalizes_completed_job_without_callback_race(
     finally:
         callback_release.set()
         manager.shutdown()
+
+
+def test_invalid_result_serialization_marks_job_failed() -> None:
+    manager = JobManager(max_workers=1)
+    try:
+        job_id = manager.submit(
+            "io.parse",
+            _invalid_result_runner,
+            dispatch=DispatchMode.THREAD,
+        )
+        _wait_until(lambda: manager._jobs[job_id].future.done())
+
+        snapshot = manager.status(job_id)
+
+        assert snapshot.status is JobStatus.FAILED
+        assert snapshot.error_type == "ValueError"
+        assert snapshot.result_payload is None
+    finally:
+        manager.shutdown()
+
+
+def test_invalid_process_progress_marks_job_failed_without_escaping_status() -> None:
+    manager = JobManager(max_workers=1)
+    try:
+        job_id = manager.submit(
+            "conformer.batch",
+            _invalid_progress_runner,
+            dispatch=DispatchMode.PROCESS,
+        )
+        _wait_until(lambda: manager._jobs[job_id].future.done())
+
+        snapshot = manager.status(job_id)
+
+        assert snapshot.status is JobStatus.FAILED
+        assert snapshot.error_type == "ValidationError"
+        assert snapshot.result_payload is None
+    finally:
+        manager.shutdown()
+
+
+def test_concurrent_process_runtime_initialization_creates_one_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_managers: list[object] = []
+    start_barrier = threading.Barrier(3)
+
+    class _FakeManager:
+        def shutdown(self) -> None:
+            return None
+
+    class _FakeExecutor:
+        def __init__(self, *, max_workers: int) -> None:
+            self.max_workers = max_workers
+
+        def shutdown(self, *, wait: bool, cancel_futures: bool) -> None:
+            return None
+
+    def _create_fake_manager() -> object:
+        time.sleep(0.05)
+        manager = _FakeManager()
+        created_managers.append(manager)
+        return manager
+
+    monkeypatch.setattr("pharmvalidate.jobs.manager.create_sync_manager", _create_fake_manager)
+    monkeypatch.setattr("pharmvalidate.jobs.manager.ProcessPoolExecutor", _FakeExecutor)
+    manager = JobManager(max_workers=1)
+    observed_runtimes: list[object] = []
+
+    def _initialize_runtime() -> None:
+        start_barrier.wait(timeout=5.0)
+        observed_runtimes.append(manager._get_process_runtime())
+
+    threads = [threading.Thread(target=_initialize_runtime) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    start_barrier.wait(timeout=5.0)
+    for thread in threads:
+        thread.join(timeout=5.0)
+
+    try:
+        assert len(created_managers) == 1
+        assert observed_runtimes[0] is observed_runtimes[1]
+    finally:
+        manager.shutdown()
+
+
+def test_submit_after_shutdown_is_rejected_without_leaking_job_record() -> None:
+    manager = JobManager(max_workers=1)
+    manager.shutdown()
+
+    with pytest.raises(RuntimeError, match="shut down"):
+        manager.submit("io.parse", _progress_runner, dispatch=DispatchMode.THREAD)
+
+    assert manager._jobs == {}
+
+
+def test_conformer_batch_job_adapter_forwards_manager_protocol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pharmvalidate.jobs import workers
+
+    token = object()
+    progress_callback = object()
+    expected_result = object()
+    observed: dict[str, object] = {}
+
+    def _fake_run_conformer_batch(
+        records,
+        config,
+        output_dir,
+        checkpoint,
+        cancellation_token,
+        callback,
+    ):
+        observed.update(
+            records=records,
+            config=config,
+            output_dir=output_dir,
+            checkpoint=checkpoint,
+            cancellation_token=cancellation_token,
+            callback=callback,
+        )
+        return expected_result
+
+    monkeypatch.setattr(workers, "run_conformer_batch", _fake_run_conformer_batch)
+
+    result = workers.run_conformer_batch_job(
+        token,
+        progress_callback,
+        ("parent",),
+        "config",
+        "output",
+        "checkpoint",
+    )
+
+    assert result is expected_result
+    assert observed == {
+        "records": ("parent",),
+        "config": "config",
+        "output_dir": "output",
+        "checkpoint": "checkpoint",
+        "cancellation_token": token,
+        "callback": progress_callback,
+    }
