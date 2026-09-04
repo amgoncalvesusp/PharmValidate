@@ -5,6 +5,7 @@ from .datasets import DatasetValidationModule
 from .decoys import DecoyAuditModule
 from .molecular_conversion import MolecularConversionModule
 from .pharmacophore_results import PharmacophoreResultsModule
+from .validation import ValidationWorkspaceModule
 
 __all__ = [
     "ConformerGenerationModule",
@@ -12,4 +13,5 @@ __all__ = [
     "DecoyAuditModule",
     "MolecularConversionModule",
     "PharmacophoreResultsModule",
+    "ValidationWorkspaceModule",
 ]

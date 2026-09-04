@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from .commands import (
     DEFAULT_MAX_DATASETS,
     DEFAULT_MAX_INPUT_BYTES,
@@ -82,6 +84,24 @@ from .workflows import (
     supported_workflow_modules,
 )
 
+if TYPE_CHECKING:
+    from .validation_workspace import (
+        GROUP_TITLES,
+        HitStatusClassificationCommand,
+        MetricValueView,
+        ModelComparisonBundle,
+        ModelComparisonPresentation,
+        ModelMetricBundle,
+        ThresholdSelectionCommand,
+        ValidationPanelView,
+        ValidationWorkspaceCommand,
+        ValidationWorkspacePresentation,
+        classify_workspace_hit_status,
+        present_model_comparison,
+        present_validation_workspace,
+        select_workspace_threshold,
+    )
+
 __all__ = [
     "BatchDatasetResult",
     "BatchRunCommand",
@@ -111,6 +131,9 @@ __all__ = [
     "DecoyAuditPresentation",
     "DatasetAuditPresentation",
     "GenericPharmacophoreImportCommand",
+    "GROUP_TITLES",
+    "HitStatusClassificationCommand",
+    "MetricValueView",
     "MoleculeImportCommand",
     "MoleculeImportOutcome",
     "MolecularConversionCommand",
@@ -120,6 +143,9 @@ __all__ = [
     "MolecularExportOutcome",
     "MolecularPreview",
     "MolecularWorkflowService",
+    "ModelComparisonBundle",
+    "ModelComparisonPresentation",
+    "ModelMetricBundle",
     "ParentCollapseCommand",
     "ParentCollapseOutcome",
     "PharmacophoreImportCommand",
@@ -129,6 +155,10 @@ __all__ = [
     "RocAnalysisOutcome",
     "RunRecipeCommand",
     "RunRecipeResult",
+    "ThresholdSelectionCommand",
+    "ValidationPanelView",
+    "ValidationWorkspaceCommand",
+    "ValidationWorkspacePresentation",
     "WorkflowDependencyError",
     "WorkflowModuleCommand",
     "WorkflowModuleResult",
@@ -138,6 +168,7 @@ __all__ = [
     "WorkflowState",
     "build_workflow_for_modules",
     "build_workflow",
+    "classify_workspace_hit_status",
     "build_data_quality_gate",
     "make_crossminer_import_command",
     "execute_workflow",
@@ -146,6 +177,8 @@ __all__ = [
     "present_dataset_audit",
     "present_decoy_audit",
     "present_pharmacophore_import",
+    "present_model_comparison",
+    "present_validation_workspace",
     "review_data_quality_warnings",
     "run_batch",
     "run_build_workflow",
@@ -158,5 +191,32 @@ __all__ = [
     "run_recipe",
     "run_roc_analysis_command",
     "run_workflow_module",
+    "select_workspace_threshold",
     "supported_workflow_modules",
 ]
+
+
+_VALIDATION_WORKSPACE_EXPORTS = {
+    "GROUP_TITLES",
+    "HitStatusClassificationCommand",
+    "MetricValueView",
+    "ModelComparisonBundle",
+    "ModelComparisonPresentation",
+    "ModelMetricBundle",
+    "ThresholdSelectionCommand",
+    "ValidationPanelView",
+    "ValidationWorkspaceCommand",
+    "ValidationWorkspacePresentation",
+    "classify_workspace_hit_status",
+    "present_model_comparison",
+    "present_validation_workspace",
+    "select_workspace_threshold",
+}
+
+
+def __getattr__(name: str) -> object:
+    if name in _VALIDATION_WORKSPACE_EXPORTS:
+        from . import validation_workspace
+
+        return getattr(validation_workspace, name)
+    raise AttributeError(name)

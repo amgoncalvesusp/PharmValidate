@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pharmvalidate.datasets import ActiveSelectionResult, DecoyAuditResult, DecoySelectionResult
 from pharmvalidate.domain import DatasetAuditResult, PharmacophoreImportResult
 from pharmvalidate.jobs.cancellation import CancellationToken
@@ -60,8 +62,60 @@ from .data_quality import (
 )
 from .molecular import MolecularWorkflowService, run_conformer_job_command
 
+if TYPE_CHECKING:
+    from pharmvalidate.domain.validation import ConfusionMetrics, ThresholdResult
+
+    from .validation_workspace import (
+        HitStatusClassificationCommand,
+        ModelComparisonBundle,
+        ModelComparisonPresentation,
+        ThresholdSelectionCommand,
+        ValidationWorkspaceCommand,
+        ValidationWorkspacePresentation,
+    )
+
 
 class WorkflowService(MolecularWorkflowService):
+    def present_validation_workspace(
+        self,
+        command: ValidationWorkspaceCommand,
+    ) -> ValidationWorkspacePresentation:
+        from .validation_workspace import (
+            HitStatusClassificationCommand,
+            present_validation_workspace,
+        )
+
+        if command.input_data.valid_score_count == 0 and command.classification_result is None:
+            metrics = self.classify_validation_hit_status(
+                HitStatusClassificationCommand(input_data=command.input_data)
+            )
+            command = command.model_copy(update={"classification_result": metrics})
+        return present_validation_workspace(command)
+
+    def classify_validation_hit_status(
+        self,
+        command: HitStatusClassificationCommand,
+    ) -> ConfusionMetrics:
+        from .validation_workspace import classify_workspace_hit_status
+
+        return classify_workspace_hit_status(command)
+
+    def select_validation_threshold(
+        self,
+        command: ThresholdSelectionCommand,
+    ) -> ThresholdResult:
+        from .validation_workspace import select_workspace_threshold
+
+        return select_workspace_threshold(command)
+
+    def present_model_comparison(
+        self,
+        bundle: ModelComparisonBundle,
+    ) -> ModelComparisonPresentation:
+        from .validation_workspace import present_model_comparison
+
+        return present_model_comparison(bundle)
+
     def present_dataset_audit(self, result: DatasetAuditResult) -> DatasetAuditPresentation:
         return present_dataset_audit(result)
 
