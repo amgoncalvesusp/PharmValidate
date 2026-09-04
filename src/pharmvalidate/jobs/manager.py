@@ -160,9 +160,14 @@ class JobManager:
 
     def cancel(self, job_id: str) -> JobSnapshot:
         record = self._require_job(job_id)
-        if not record.future.cancel():
-            _cancel_handle(record.cancellation_handle)
-        return self.status(job_id)
+        with record.lock:
+            if not record.finalized:
+                if not record.future.done() and not record.future.cancel():
+                    _cancel_handle(record.cancellation_handle)
+                self._consume_progress_queue(record)
+                self._mark_started(record)
+                self._finalize_if_done(record)
+            return self._build_snapshot(record)
 
     def status(self, job_id: str) -> JobSnapshot:
         record = self._require_job(job_id)
