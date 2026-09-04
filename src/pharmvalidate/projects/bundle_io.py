@@ -1,12 +1,21 @@
+"""Low-level, fail-closed filesystem operations for project bundles."""
+
 from __future__ import annotations
 
+import ctypes
+import errno
 import os
 import shutil
 import stat
+import sys
+import tempfile
 from hashlib import sha256
 from pathlib import Path
 
 _CHUNK_BYTES = 1024 * 1024
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_RENAME_EXCL = 0x00000004
 
 type FileIdentity = tuple[int, int]
 type LockIdentity = tuple[int, int, int]
@@ -16,41 +25,192 @@ class BundleIoError(RuntimeError):
     pass
 
 
+def create_owned_temp_directory(parent: Path, prefix: str) -> tuple[Path, FileIdentity]:
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        return path, path_identity(path)
+    except Exception:
+        shutil.rmtree(path, ignore_errors=True)
+        raise
+
+
 def snapshot_regular_source(
     root: Path,
     source_path: Path,
     label: str,
     snapshot: Path,
 ) -> tuple[str, int, FileIdentity]:
-    source_path = _source_path(root, source_path, label)
+    descriptor, opened = _open_verified_source(root, source_path, label)
+    digest, size, after = _copy_verified_descriptor(descriptor, snapshot, label)
+    if _metadata_signature(opened) != _metadata_signature(after):
+        raise BundleIoError(f"Bundle source '{label}' changed while being snapshotted.")
+    return digest, size, (opened.st_dev, opened.st_ino)
+
+
+def verified_source_identity(
+    root: Path, source_path: Path, label: str, *, missing_ok: bool = False
+) -> FileIdentity | None:
     try:
-        before = source_path.stat(follow_symlinks=False)
-        _require_regular_metadata(before, label)
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(source_path, flags)
+        descriptor, metadata = _open_verified_source(root, source_path, label)
+    except BundleIoError as exc:
+        if missing_ok and isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise
+    os.close(descriptor)
+    return metadata.st_dev, metadata.st_ino
+
+
+def _open_verified_source(root: Path, source: Path, label: str) -> tuple[int, os.stat_result]:
+    root, parts = _source_components(root, source, label)
+    try:
+        if os.name == "nt":
+            return _open_windows_source(root, parts, label)
+        if os.name == "posix":
+            return _open_posix_source(root, parts, label)
+    except BundleIoError:
+        raise
+    except OSError as exc:
+        raise BundleIoError(f"Bundle source '{label}' is unavailable: {exc}") from exc
+    raise BundleIoError("Safe source verification is unavailable on this platform.")
+
+
+def _open_posix_source(
+    root: Path, parts: tuple[str, ...], label: str
+) -> tuple[int, os.stat_result]:
+    if not _posix_descriptor_traversal_supported():
+        raise BundleIoError("Safe descriptor-relative source traversal is unavailable.")
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    root_before = root.stat(follow_symlinks=False)
+    _require_directory_metadata(root_before, label)
+    root_descriptor = os.open(root, directory_flags)
+    current = root_descriptor
+    try:
+        _require_same_file(root_before, os.fstat(root_descriptor), label)
+        for component in parts[:-1]:
+            next_descriptor = os.open(component, directory_flags, dir_fd=current)
+            try:
+                _require_directory_metadata(os.fstat(next_descriptor), label)
+            except Exception:
+                os.close(next_descriptor)
+                raise
+            if current != root_descriptor:
+                os.close(current)
+            current = next_descriptor
+        descriptor = os.open(parts[-1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current)
         try:
-            opened = os.fstat(descriptor)
-            _require_regular_metadata(opened, label)
-            unchanged = os.path.samestat(before, opened) and (
-                before.st_size,
-                before.st_mtime_ns,
-            ) == (opened.st_size, opened.st_mtime_ns)
+            metadata = os.fstat(descriptor)
+            _require_regular_metadata(metadata, label, require_attributes=False)
+            return descriptor, metadata
         except Exception:
             os.close(descriptor)
             raise
-        if not unchanged:
-            os.close(descriptor)
-            raise BundleIoError(f"Bundle source '{label}' changed during verified open.")
-    except OSError as exc:
-        raise BundleIoError(f"Bundle source '{label}' is unavailable: {exc}") from exc
-    digest, size, after = _copy_verified_descriptor(descriptor, snapshot, label)
-    if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (
-        after.st_size,
-        after.st_mtime_ns,
-        after.st_ctime_ns,
-    ):
-        raise BundleIoError(f"Bundle source '{label}' changed while being snapshotted.")
-    return digest, size, (opened.st_dev, opened.st_ino)
+    finally:
+        if current != root_descriptor:
+            os.close(current)
+        os.close(root_descriptor)
+
+
+def _posix_descriptor_traversal_supported() -> bool:
+    return (
+        hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
+    )
+
+
+def _open_windows_source(
+    root: Path, parts: tuple[str, ...], label: str
+) -> tuple[int, os.stat_result]:
+    source = root.joinpath(*parts)
+    before = _windows_component_state(root, parts, label)
+    _require_within_root(root, source, label)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(source, flags)
+    try:
+        opened = os.fstat(descriptor)
+        _require_regular_metadata(opened, label, require_attributes=True)
+        after = _windows_component_state(root, parts, label)
+        _require_within_root(root, source, label)
+        if before != after or before[-1][:2] != (opened.st_dev, opened.st_ino):
+            raise BundleIoError(f"Bundle source '{label}' changed during verified traversal.")
+        return descriptor, opened
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _windows_component_state(
+    root: Path, parts: tuple[str, ...], label: str
+) -> tuple[tuple[int, int, int], ...]:
+    result: list[tuple[int, int, int]] = []
+    paths = (root, *(root.joinpath(*parts[:index]) for index in range(1, len(parts) + 1)))
+    for index, path in enumerate(paths):
+        metadata = path.stat(follow_symlinks=False)
+        if index == len(paths) - 1:
+            _require_regular_metadata(metadata, label, require_attributes=True)
+        else:
+            _require_directory_metadata(metadata, label, require_attributes=True)
+        result.append((metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns))
+    return tuple(result)
+
+
+def _source_components(root: Path, source: Path, label: str) -> tuple[Path, tuple[str, ...]]:
+    root = root.resolve(strict=True)
+    raw = source if source.is_absolute() else root / source
+    try:
+        relative = raw.relative_to(root)
+    except ValueError as exc:
+        raise BundleIoError(f"Bundle source '{label}' escapes project root.") from exc
+    if not relative.parts:
+        raise BundleIoError(f"Bundle source '{label}' must name a file.")
+    return root, relative.parts
+
+
+def _require_within_root(root: Path, source: Path, label: str) -> None:
+    try:
+        source.resolve(strict=True).relative_to(root)
+    except (OSError, ValueError) as exc:
+        raise BundleIoError(
+            f"Bundle source '{label}' failed safe reparse-point verification."
+        ) from exc
+
+
+def _require_regular_metadata(
+    metadata: os.stat_result, label: str, *, require_attributes: bool
+) -> None:
+    _require_not_reparse(metadata, label, require_attributes=require_attributes)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise BundleIoError(f"Bundle source '{label}' must be a regular file.")
+
+
+def _require_directory_metadata(
+    metadata: os.stat_result, label: str, *, require_attributes: bool = False
+) -> None:
+    _require_not_reparse(metadata, label, require_attributes=require_attributes)
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise BundleIoError(f"Bundle source '{label}' parent must be a directory.")
+
+
+def _require_not_reparse(metadata: os.stat_result, label: str, *, require_attributes: bool) -> None:
+    attributes = getattr(metadata, "st_file_attributes", None)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if require_attributes and (attributes is None or not reparse_flag):
+        raise BundleIoError("Safe Windows reparse-point verification is unavailable.")
+    if attributes is not None and attributes & reparse_flag:
+        raise BundleIoError(f"Bundle source '{label}' must not contain reparse points.")
+
+
+def _require_same_file(before: os.stat_result, after: os.stat_result, label: str) -> None:
+    if not os.path.samestat(before, after):
+        raise BundleIoError(f"Bundle source '{label}' changed during verified traversal.")
+
+
+def _metadata_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
 
 
 def _copy_verified_descriptor(
@@ -72,27 +232,72 @@ def _copy_verified_descriptor(
     return digest.hexdigest(), size, after
 
 
-def _source_path(root: Path, source: Path, label: str) -> Path:
-    root = root.resolve()
-    raw = source if source.is_absolute() else root / source
+def publish_directory_no_replace(source: Path, destination: Path) -> None:
+    if source.parent.resolve() != destination.parent.resolve():
+        raise BundleIoError("Bundle publication requires sibling source and destination paths.")
+    if os.name == "nt":
+        _publish_windows(source, destination)
+    elif sys.platform.startswith("linux"):
+        _publish_linux(source, destination)
+    elif sys.platform == "darwin":
+        _publish_macos(source, destination)
+    else:
+        raise BundleIoError("Atomic no-replace directory publication is unsupported here.")
+
+
+def _publish_windows(source: Path, destination: Path) -> None:
     try:
-        relative = raw.relative_to(root)
-    except ValueError as exc:
-        raise BundleIoError(f"Bundle source '{label}' escapes project root.") from exc
-    cursor = root
-    for part in relative.parts:
-        cursor = cursor / part
-        if cursor.is_symlink():
-            raise BundleIoError(f"Bundle source '{label}' must not be symlinked.")
-    return raw
+        os.rename(source, destination)
+    except FileExistsError as exc:
+        raise BundleIoError(f"Import destination '{destination}' already exists.") from exc
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in {80, 183}:
+            raise BundleIoError(f"Import destination '{destination}' already exists.") from exc
+        raise BundleIoError(f"Atomic bundle publication failed: {exc}") from exc
 
 
-def _require_regular_metadata(metadata: os.stat_result, label: str) -> None:
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    if not stat.S_ISREG(metadata.st_mode) or (
-        getattr(metadata, "st_file_attributes", 0) & reparse_flag
-    ):
-        raise BundleIoError(f"Bundle source '{label}' must be a regular file, not reparse data.")
+def _publish_linux(source: Path, destination: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        raise BundleIoError("Linux renameat2 no-replace publication is unavailable.")
+    renameat2.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    result = renameat2(
+        _AT_FDCWD,
+        os.fsencode(source),
+        _AT_FDCWD,
+        os.fsencode(destination),
+        _RENAME_NOREPLACE,
+    )
+    if result != 0:
+        _raise_publish_errno(destination, ctypes.get_errno(), "Linux renameat2")
+
+
+def _publish_macos(source: Path, destination: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    renamex = getattr(libc, "renamex_np", None)
+    if renamex is None:
+        raise BundleIoError("macOS renamex_np exclusive publication is unavailable.")
+    renamex.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    renamex.restype = ctypes.c_int
+    result = renamex(os.fsencode(source), os.fsencode(destination), _RENAME_EXCL)
+    if result != 0:
+        _raise_publish_errno(destination, ctypes.get_errno(), "macOS renamex_np")
+
+
+def _raise_publish_errno(destination: Path, error: int, operation: str) -> None:
+    if error in {errno.EEXIST, errno.ENOTEMPTY}:
+        raise BundleIoError(f"Import destination '{destination}' already exists.")
+    if error in {errno.ENOSYS, errno.ENOTSUP, errno.EINVAL}:
+        raise BundleIoError(f"{operation} no-replace publication is unsupported.")
+    raise BundleIoError(f"Atomic bundle publication failed: {os.strerror(error)}")
 
 
 def acquire_import_lock(destination: Path) -> tuple[Path, LockIdentity]:
@@ -132,11 +337,6 @@ def remove_owned_tree(path: Path, identity: FileIdentity) -> None:
         pass
 
 
-def remove_temp_tree(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path)
-
-
 def fsync_directory(directory: Path) -> None:
     try:
         descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -153,10 +353,12 @@ def fsync_directory(directory: Path) -> None:
 __all__ = [
     "BundleIoError",
     "acquire_import_lock",
+    "create_owned_temp_directory",
     "fsync_directory",
     "path_identity",
+    "publish_directory_no_replace",
     "release_import_lock",
     "remove_owned_tree",
-    "remove_temp_tree",
     "snapshot_regular_source",
+    "verified_source_identity",
 ]

@@ -8,6 +8,7 @@ from collections.abc import Hashable, Mapping
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Self, cast
+from uuid import UUID
 
 import yaml
 from pydantic import Field, field_serializer, field_validator
@@ -27,12 +28,12 @@ _MAX_RECIPE_BYTES = 1024 * 1024
 _MAX_YAML_DEPTH = 64
 _MAX_YAML_NODES = 10_000
 _MODULE_ID = re.compile(r"^[a-z][a-z0-9_.-]*$")
-_UUID = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-"
-    r"[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
-)
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
-_IDENTITY_SUFFIXES = ("id", "ids", "uuid", "uuids")
+_IDENTITY_ROOTS = ("artifact", "project", "provenance", "run", "warning")
+_IDENTITY_EXACT = frozenset({"id", "ids", "uuid", "uuids"})
+_IDENTITY_SUFFIXES = tuple(
+    f"{root}{suffix}" for root in _IDENTITY_ROOTS for suffix in ("id", "ids", "uuid", "uuids")
+)
 
 
 class _RecipeSafeLoader(yaml.SafeLoader):
@@ -197,10 +198,7 @@ def _reject_recipe_value(value: object, *, location: str) -> None:
             if not isinstance(key, str):
                 raise ValueError(f"{location} keys must be strings.")
             normalized_key = _normalize_key(key)
-            if any(
-                normalized_key == suffix or normalized_key.endswith(f"_{suffix}")
-                for suffix in _IDENTITY_SUFFIXES
-            ):
+            if normalized_key in _IDENTITY_EXACT or normalized_key.endswith(_IDENTITY_SUFFIXES):
                 raise ValueError(f"{location}.{key} is a project-specific identity key.")
             _reject_recipe_value(item, location=f"{location}.{key}")
         return
@@ -213,7 +211,7 @@ def _reject_recipe_value(value: object, *, location: str) -> None:
 
 
 def _normalize_key(value: str) -> str:
-    return "_".join(re.findall(r"[a-z0-9]+", value.casefold()))
+    return "".join(re.findall(r"[a-z0-9]+", value.casefold()))
 
 
 def _reject_recipe_string(value: str, *, location: str) -> None:
@@ -224,8 +222,15 @@ def _reject_recipe_string(value: str, *, location: str) -> None:
         raise ValueError(f"{location} must not contain a file URI.")
     if normalized.startswith(("/", "\\")) or _WINDOWS_DRIVE.match(normalized):
         raise ValueError(f"{location} must not contain absolute path values.")
-    if _UUID.fullmatch(normalized):
+    if _is_canonical_uuid(normalized):
         raise ValueError(f"{location} must not contain project-specific UUID values.")
+
+
+def _is_canonical_uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value.casefold()
+    except (ValueError, AttributeError):
+        return False
 
 
 def _serialize_json(payload: object) -> str:

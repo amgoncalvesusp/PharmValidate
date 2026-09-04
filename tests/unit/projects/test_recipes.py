@@ -57,6 +57,12 @@ def test_analysis_recipe_json_and_real_yaml_roundtrip_is_deterministic(tmp_path:
         ({"source_run_ids": ["run-1"]}, "identity key"),
         ({"selected_project_id": "project-1"}, "identity key"),
         ({"output_warning_uuids": ["warning-1"]}, "identity key"),
+        ({"selectedProjectId": "project-1"}, "identity key"),
+        ({"artifactIDs": ["artifact-1"]}, "identity key"),
+        ({"sourceRunIds": ["run-1"]}, "identity key"),
+        ({"value": "123e4567-e89b-62d3-a456-426614174000"}, "UUID"),
+        ({"value": "123e4567-e89b-72d3-a456-426614174000"}, "UUID"),
+        ({"value": "123e4567-e89b-82d3-a456-426614174000"}, "UUID"),
     ],
 )
 def test_analysis_recipe_rejects_project_paths_uris_uuids_and_identity_keys(
@@ -76,6 +82,16 @@ def test_analysis_recipe_rejects_nonfinite_and_model_copy_bypass() -> None:
         recipe.model_copy(update={"config": {"input_root": "/tmp/bypass"}})
     with pytest.raises(ValidationError, match="identity key"):
         recipe.copy(update={"config": {"selected_project_id": "project-1"}})
+
+
+def test_analysis_recipe_allows_nonidentity_scientific_id_endings() -> None:
+    recipe = AnalysisRecipe(
+        name="Scientific keys",
+        module_ids=("validation.roc",),
+        config={"grid": 0.1, "lipids": ["PC", "PE"]},
+    )
+
+    assert recipe.config["grid"] == 0.1
 
 
 def test_analysis_recipe_rejects_duplicate_keys_in_json_and_yaml() -> None:

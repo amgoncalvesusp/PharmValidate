@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
+import shutil
 import stat
 import zipfile
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -560,7 +563,7 @@ def test_bundle_export_detects_source_swap_between_lstat_and_open(
         return original_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(bundle_io_module.os, "open", _swap_then_open)
-    with pytest.raises(ProjectBundleError, match="changed during verified open"):
+    with pytest.raises(ProjectBundleError, match="changed during verified (?:open|traversal)"):
         create_project_bundle(
             store,
             tmp_path / "swapped.zip",
@@ -592,7 +595,7 @@ def test_bundle_import_race_never_removes_external_destination(tmp_path: Path, m
         (target / "external.txt").write_text("external", encoding="utf-8")
         raise FileExistsError("simulated destination race")
 
-    monkeypatch.setattr(bundles_module.os, "rename", _race_rename)
+    monkeypatch.setattr(bundle_io_module, "publish_directory_no_replace", _race_rename)
     with pytest.raises(ProjectBundleError, match="simulated destination race"):
         import_project_bundle(bundle_path, destination)
 
@@ -619,3 +622,255 @@ def test_bundle_import_removes_just_published_destination_on_post_open_failure(
         import_project_bundle(bundle_path, destination)
 
     assert not destination.exists()
+
+
+def test_bundle_import_publish_race_preserves_external_destination_identity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    destination = tmp_path / "publish-race"
+    original_publish = bundle_io_module.publish_directory_no_replace
+    external_identity: tuple[int, int] | None = None
+
+    def _race_publish(source: Path, target: Path) -> None:
+        nonlocal external_identity
+        target.mkdir()
+        (target / "external.txt").write_text("external", encoding="utf-8")
+        metadata = target.stat(follow_symlinks=False)
+        external_identity = (metadata.st_dev, metadata.st_ino)
+        original_publish(source, target)
+
+    monkeypatch.setattr(bundle_io_module, "publish_directory_no_replace", _race_publish)
+    with pytest.raises(ProjectBundleError, match="already exists|publication"):
+        import_project_bundle(bundle_path, destination)
+
+    observed = destination.stat(follow_symlinks=False)
+    assert (observed.st_dev, observed.st_ino) == external_identity
+    assert (destination / "external.txt").read_text(encoding="utf-8") == "external"
+
+
+def test_bundle_export_rejects_parent_directory_swap_even_for_same_file_identity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    project_root = tmp_path / "parent-swap"
+    artifacts = project_root / "artifacts"
+    artifacts.mkdir(parents=True)
+    source = artifacts / "input.csv"
+    source.write_text("secret input", encoding="utf-8")
+    manifest = _manifest().model_copy(
+        update={
+            "artifacts": (
+                ArtifactReference(
+                    artifact_id="input-dataset",
+                    kind="input",
+                    locator="artifacts/input.csv",
+                    run_id="run-001",
+                ),
+            ),
+            "provenance_references": (),
+        }
+    )
+    store = ProjectStore.create(project_root, manifest)
+    original_open = bundle_io_module.os.open
+    swapped = False
+
+    def _swap_parent_then_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        if (Path(path) == source or str(path) == "artifacts") and not swapped:
+            swapped = True
+            original_artifacts = project_root / "original-artifacts"
+            artifacts.rename(original_artifacts)
+            artifacts.mkdir()
+            os.link(original_artifacts / "input.csv", artifacts / "input.csv")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(bundle_io_module.os, "open", _swap_parent_then_open)
+    with pytest.raises(ProjectBundleError, match="reparse|verified traversal"):
+        create_project_bundle(
+            store,
+            tmp_path / "parent-swap.zip",
+            mode=BundleMode.PORTABLE,
+            input_artifact_ids=("input-dataset",),
+        )
+
+
+def test_referenced_bundle_never_snapshots_omitted_input(tmp_path: Path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    original_snapshot = bundle_io_module.snapshot_regular_source
+
+    def _forbid_input_snapshot(root: Path, source: Path, label: str, snapshot: Path):
+        if label == "artifacts/input.csv":
+            raise AssertionError("omitted input bytes must never be snapshotted")
+        return original_snapshot(root, source, label, snapshot)
+
+    monkeypatch.setattr(bundle_io_module, "snapshot_regular_source", _forbid_input_snapshot)
+    bundle_path = tmp_path / "referenced-no-input-read.zip"
+    create_project_bundle(
+        store,
+        bundle_path,
+        mode=BundleMode.REFERENCED,
+        input_artifact_ids=("input-dataset",),
+    )
+
+    with zipfile.ZipFile(bundle_path) as archive:
+        assert "artifacts/input.csv" not in archive.namelist()
+
+
+def test_bundle_export_cleanup_does_not_remove_replaced_snapshot_tree(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = _store(tmp_path)
+    original_collect = bundles_module._collect_source_entries
+    replacement_marker: Path | None = None
+
+    def _replace_snapshot_tree(*args, **kwargs):
+        nonlocal replacement_marker
+        snapshot_root = args[3]
+        original_collect(*args, **kwargs)
+        shutil.rmtree(snapshot_root)
+        snapshot_root.mkdir()
+        marker = snapshot_root / "external.txt"
+        marker.write_text("external", encoding="utf-8")
+        replacement_marker = marker
+        raise ProjectBundleError("simulated post-snapshot failure")
+
+    monkeypatch.setattr(bundles_module, "_collect_source_entries", _replace_snapshot_tree)
+    with pytest.raises(ProjectBundleError, match="post-snapshot"):
+        create_project_bundle(
+            store,
+            tmp_path / "cleanup.zip",
+            mode=BundleMode.PORTABLE,
+            input_artifact_ids=("input-dataset",),
+        )
+
+    assert replacement_marker is not None
+    assert replacement_marker.read_text(encoding="utf-8") == "external"
+
+
+def test_bundle_import_cleanup_does_not_remove_replaced_temp_tree(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    replacement_marker: Path | None = None
+
+    def _replace_import_tree(_archive: Path, temp_root: Path, _limits: BundleLimits):
+        nonlocal replacement_marker
+        shutil.rmtree(temp_root)
+        temp_root.mkdir()
+        replacement_marker = temp_root / "external.txt"
+        replacement_marker.write_text("external", encoding="utf-8")
+        raise ProjectBundleError("simulated extraction failure")
+
+    monkeypatch.setattr(bundles_module, "_extract_validated_archive", _replace_import_tree)
+    with pytest.raises(ProjectBundleError, match="extraction failure"):
+        import_project_bundle(bundle_path, tmp_path / "cleanup-import")
+
+    assert replacement_marker is not None
+    assert replacement_marker.read_text(encoding="utf-8") == "external"
+
+
+def test_bundle_import_releases_lock_even_when_cleanup_raises(tmp_path: Path, monkeypatch) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    destination = tmp_path / "cleanup-error"
+
+    def _fail_extract(*_args, **_kwargs):
+        raise ProjectBundleError("simulated extraction failure")
+
+    def _fail_cleanup(_path: Path, _identity: tuple[int, int]) -> None:
+        raise RuntimeError("simulated cleanup failure")
+
+    monkeypatch.setattr(bundles_module, "_extract_validated_archive", _fail_extract)
+    monkeypatch.setattr(bundle_io_module, "remove_owned_tree", _fail_cleanup)
+    with pytest.raises((ProjectBundleError, RuntimeError)):
+        import_project_bundle(bundle_path, destination)
+
+    assert not (tmp_path / ".cleanup-error.import.lock").exists()
+
+
+@pytest.mark.parametrize(
+    ("helper_name", "native_name", "expected_flag"),
+    [
+        ("_publish_linux", "renameat2", 1),
+        ("_publish_macos", "renamex_np", 4),
+    ],
+)
+def test_posix_publish_helpers_request_native_exclusive_rename(
+    tmp_path: Path,
+    monkeypatch,
+    helper_name: str,
+    native_name: str,
+    expected_flag: int,
+) -> None:
+    calls: list[tuple[object, ...]] = []
+
+    class _NativeRename:
+        argtypes: object = None
+        restype: object = None
+
+        def __call__(self, *args):
+            calls.append(args)
+            return 0
+
+    library = SimpleNamespace(**{native_name: _NativeRename()})
+    monkeypatch.setattr(bundle_io_module.ctypes, "CDLL", lambda *_args, **_kwargs: library)
+    helper = getattr(bundle_io_module, helper_name)
+    helper(tmp_path / "source", tmp_path / "destination")
+
+    assert calls
+    assert calls[0][-1] == expected_flag
+
+
+def test_linux_publish_helper_fails_closed_without_renameat2(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        bundle_io_module.ctypes,
+        "CDLL",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+
+    with pytest.raises(bundle_io_module.BundleIoError, match="unavailable"):
+        bundle_io_module._publish_linux(tmp_path / "source", tmp_path / "destination")
+
+
+def test_verified_source_identity_distinguishes_missing_optional_source(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.csv"
+
+    assert (
+        bundle_io_module.verified_source_identity(tmp_path, missing, "missing.csv", missing_ok=True)
+        is None
+    )
+    with pytest.raises(bundle_io_module.BundleIoError, match="unavailable"):
+        bundle_io_module.verified_source_identity(tmp_path, missing, "missing.csv")
+
+
+def test_publish_rejects_nonsibling_paths(tmp_path: Path) -> None:
+    with pytest.raises(bundle_io_module.BundleIoError, match="sibling"):
+        bundle_io_module.publish_directory_no_replace(
+            tmp_path / "one" / "source",
+            tmp_path / "two" / "destination",
+        )
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (errno.EEXIST, "already exists"),
+        (errno.ENOSYS, "unsupported"),
+        (errno.EPERM, "publication failed"),
+    ],
+)
+def test_native_publish_errors_are_typed(error: int, message: str, tmp_path: Path) -> None:
+    with pytest.raises(bundle_io_module.BundleIoError, match=message):
+        bundle_io_module._raise_publish_errno(tmp_path / "destination", error, "native rename")
+
+
+def test_owned_temp_creation_cleans_up_if_identity_capture_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def _fail_identity(_path: Path) -> tuple[int, int]:
+        raise OSError("simulated identity failure")
+
+    monkeypatch.setattr(bundle_io_module, "path_identity", _fail_identity)
+    with pytest.raises(OSError, match="identity failure"):
+        bundle_io_module.create_owned_temp_directory(tmp_path, ".identity-failure-")
+
+    assert not tuple(tmp_path.glob(".identity-failure-*"))

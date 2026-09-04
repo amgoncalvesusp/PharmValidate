@@ -25,17 +25,8 @@ from pydantic import Field, field_validator, model_validator
 from pharmvalidate.domain.ids import FrozenDomainModel
 from pharmvalidate.version import __version__
 
+from . import bundle_io
 from .audit_log import AUDIT_LOG_FILENAME
-from .bundle_io import (
-    BundleIoError,
-    acquire_import_lock,
-    fsync_directory,
-    path_identity,
-    release_import_lock,
-    remove_owned_tree,
-    remove_temp_tree,
-    snapshot_regular_source,
-)
 from .schema import ProjectManifest, validate_relative_locator
 from .store import PROJECT_MANIFEST_FILENAME, ProjectStore, _strict_json_loads
 
@@ -239,8 +230,8 @@ def create_project_bundle(
     destination_path = Path(destination).resolve()
     destination_path.parent.mkdir(parents=True, exist_ok=True)
     normalized_inputs = _validate_explicit_inputs(store, input_artifact_ids)
-    snapshot_root = Path(
-        tempfile.mkdtemp(prefix=f".{destination_path.stem}-snapshot-", dir=destination_path.parent)
+    snapshot_root, snapshot_identity = bundle_io.create_owned_temp_directory(
+        destination_path.parent, f".{destination_path.stem}-snapshot-"
     )
     try:
         entries = _collect_source_entries(store, mode, normalized_inputs, snapshot_root)
@@ -255,7 +246,7 @@ def create_project_bundle(
         _write_archive(destination_path, manifest, entries)
         return ProjectBundle(path=destination_path, manifest=manifest)
     finally:
-        remove_temp_tree(snapshot_root)
+        bundle_io.remove_owned_tree(snapshot_root, snapshot_identity)
 
 
 def import_project_bundle(
@@ -270,30 +261,28 @@ def import_project_bundle(
     destination.parent.mkdir(parents=True, exist_ok=True)
     lock_path, lock_identity = _lock_destination(destination)
     temp_root: Path | None = None
-    published_identity: tuple[int, int] | None = None
+    temp_identity: tuple[int, int] | None = None
+    published = False
     succeeded = False
     try:
         if destination.exists():
             raise ProjectBundleError(f"Import destination '{destination}' must not exist.")
-        temp_root = _temporary_import_directory(destination)
+        temp_root, temp_identity = _temporary_import_directory(destination)
         manifest = _extract_validated_archive(archive_path, temp_root, active_limits)
         store = ProjectStore.open(temp_root)
         _validate_extracted_project(store, manifest)
         if destination.exists():
             raise ProjectBundleError(f"Import destination '{destination}' appeared during import.")
-        published_identity = path_identity(temp_root)
-        os.rename(temp_root, destination)
-        fsync_directory(destination.parent)
+        bundle_io.publish_directory_no_replace(temp_root, destination)
+        published = True
+        bundle_io.fsync_directory(destination.parent)
         imported_store = ProjectStore.open(destination)
-        result = ImportedProjectBundle(
-            store=imported_store,
-            mode=manifest.mode,
-            unresolved_input_artifact_ids=manifest.unresolved_input_artifact_ids,
-        )
         succeeded = True
-        return result
+        return _import_result(imported_store, manifest)
     except ProjectBundleError:
         raise
+    except bundle_io.BundleIoError as exc:
+        raise ProjectBundleError(str(exc)) from exc
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         raise ProjectBundleError(f"Failed to import bundle '{archive_path}': {exc}") from exc
     except Exception as exc:
@@ -301,11 +290,12 @@ def import_project_bundle(
             f"Imported bundle '{archive_path}' is not a valid project."
         ) from exc
     finally:
-        if temp_root is not None:
-            remove_temp_tree(temp_root)
-        if published_identity is not None and not succeeded:
-            remove_owned_tree(destination, published_identity)
-        release_import_lock(lock_path, lock_identity)
+        try:
+            if temp_root is not None and temp_identity is not None and not succeeded:
+                cleanup_path = destination if published else temp_root
+                bundle_io.remove_owned_tree(cleanup_path, temp_identity)
+        finally:
+            bundle_io.release_import_lock(lock_path, lock_identity)
 
 
 def _validate_explicit_inputs(store: ProjectStore, values: tuple[str, ...]) -> tuple[str, ...]:
@@ -319,8 +309,16 @@ def _validate_explicit_inputs(store: ProjectStore, values: tuple[str, ...]) -> t
     return normalized
 
 
-def _temporary_import_directory(destination: Path) -> Path:
-    return Path(tempfile.mkdtemp(prefix=f".{destination.name}-import-", dir=destination.parent))
+def _temporary_import_directory(destination: Path) -> tuple[Path, tuple[int, int]]:
+    return bundle_io.create_owned_temp_directory(destination.parent, f".{destination.name}-import-")
+
+
+def _import_result(store: ProjectStore, manifest: ProjectBundleManifest) -> ImportedProjectBundle:
+    return ImportedProjectBundle(
+        store=store,
+        mode=manifest.mode,
+        unresolved_input_artifact_ids=manifest.unresolved_input_artifact_ids,
+    )
 
 
 def _collect_source_entries(
@@ -334,24 +332,28 @@ def _collect_source_entries(
     identities: dict[tuple[int, int], str] = {}
     for index, spec in enumerate(specs):
         path, source, kind, artifact_id, provenance_id, included = spec
-        if not included and not source.exists() and not source.is_symlink():
-            continue
-        entry, identity = _source_entry(
-            store.root,
-            path,
-            source,
-            kind,
-            artifact_id,
-            provenance_id,
-            snapshot_root / f"{index:06d}.payload",
-        )
+        if included:
+            entry, identity = _source_entry(
+                store.root,
+                path,
+                source,
+                kind,
+                artifact_id,
+                provenance_id,
+                snapshot_root / f"{index:06d}.payload",
+            )
+        else:
+            entry = None
+            identity = _source_identity(store.root, source, path)
+            if identity is None:
+                continue
         prior = identities.get(identity)
         if prior is not None:
             raise ProjectBundleError(
                 f"Bundle sources '{prior}' and '{path}' resolve to the same physical file."
             )
         identities[identity] = path
-        if included:
+        if entry is not None:
             entries.append(entry)
     return tuple(sorted(entries, key=lambda item: item.path))
 
@@ -422,8 +424,15 @@ def _snapshot_source(
     root: Path, source_path: Path, label: str, snapshot: Path
 ) -> tuple[str, int, tuple[int, int]]:
     try:
-        return snapshot_regular_source(root, source_path, label, snapshot)
-    except BundleIoError as exc:
+        return bundle_io.snapshot_regular_source(root, source_path, label, snapshot)
+    except bundle_io.BundleIoError as exc:
+        raise ProjectBundleError(str(exc)) from exc
+
+
+def _source_identity(root: Path, source_path: Path, label: str) -> tuple[int, int] | None:
+    try:
+        return bundle_io.verified_source_identity(root, source_path, label, missing_ok=True)
+    except bundle_io.BundleIoError as exc:
         raise ProjectBundleError(str(exc)) from exc
 
 
@@ -451,7 +460,7 @@ def _write_archive(
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, destination)
-        fsync_directory(destination.parent)
+        bundle_io.fsync_directory(destination.parent)
     except OSError as exc:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -757,8 +766,8 @@ def _canonical_json_bytes(payload: object) -> bytes:
 
 def _lock_destination(destination: Path) -> tuple[Path, tuple[int, int, int]]:
     try:
-        return acquire_import_lock(destination)
-    except BundleIoError as exc:
+        return bundle_io.acquire_import_lock(destination)
+    except bundle_io.BundleIoError as exc:
         raise ProjectBundleError(str(exc)) from exc
 
 
