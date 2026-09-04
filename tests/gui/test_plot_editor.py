@@ -4,6 +4,7 @@ import ast
 import csv
 import os
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,7 +12,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox, QLabel, QLineEdit, QSpinBox
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+)
 
 from pharmvalidate.application.plot_editor import (
     PlotApplicationService,
@@ -260,6 +270,23 @@ def test_closing_editor_invalidates_in_flight_preview_and_shuts_down_safely(
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_late_success_signal_is_not_reclassified_as_a_render_failure(
+    qapp: QApplication,
+) -> None:
+    editor = PlotEditor(service=FakePlotService())
+    source = PlotSource.roc(_roc_result())
+    outcome = PlotPreviewOutcome(source, _spec(), _PNG_BYTES)
+    bridge = _DestroyedSuccessBridge()
+    editor._bridge = bridge  # type: ignore[assignment]
+    future: Future[PlotPreviewOutcome] = Future()
+    future.set_result(outcome)
+
+    editor._preview_finished(1, future)
+
+    assert bridge.failures == []
+    _dispose(editor, qapp)
+
+
 @pytest.mark.parametrize(
     ("format_value", "suffix", "dpi_value"),
     [("tiff", ".tiff", 300), ("png", ".png", 600), ("svg", ".svg", 1200), ("pdf", ".pdf", 525)],
@@ -366,6 +393,24 @@ def test_gui_plot_data_action_uses_typed_command_without_overwrite(
     _dispose(editor, qapp)
 
 
+def test_plot_data_panel_honors_explicit_overwrite_selection(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    service = FakePlotService()
+    editor = PlotEditor(service=service)
+    assert editor.load_plot(PlotSource.roc(_roc_result()), _spec())
+    _line(editor, "plotDataExportDestination").setText(str(tmp_path / "roc.csv"))
+    overwrite = editor.findChild(QCheckBox, "plotExportOverwrite")
+    button = editor.findChild(QPushButton, "plotDataExportButton")
+    assert overwrite is not None and button is not None
+    overwrite.setChecked(True)
+
+    button.click()
+
+    assert service.data_commands[-1].overwrite is True
+    _dispose(editor, qapp)
+
+
 def test_gui_has_no_direct_scientific_core_or_plotting_imports() -> None:
     tree = ast.parse(Path("src/pharmvalidate/gui/plot_editor.py").read_text(encoding="utf-8"))
     modules = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} | {
@@ -391,6 +436,26 @@ class _BlockingPreviewService(FakePlotService):
             self._started.set()
             assert self._release.wait(3)
         return super().preview_plot(command)
+
+
+class _RaisingSignal:
+    def emit(self, *_args: object) -> None:
+        raise RuntimeError("wrapped C/C++ object has been deleted")
+
+
+class _RecordingSignal:
+    def __init__(self, calls: list[object]) -> None:
+        self._calls = calls
+
+    def emit(self, _revision: int, error: object) -> None:
+        self._calls.append(error)
+
+
+class _DestroyedSuccessBridge:
+    def __init__(self) -> None:
+        self.failures: list[object] = []
+        self.completed = _RaisingSignal()
+        self.failed = _RecordingSignal(self.failures)
 
 
 def _spec() -> PlotSpecification:

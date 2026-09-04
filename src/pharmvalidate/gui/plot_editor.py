@@ -208,12 +208,17 @@ class PlotEditor(QWidget):
     def _preview_finished(self, revision: int, future: Future[Any]) -> None:
         try:
             outcome = future.result()
-            self._bridge.completed.emit(revision, outcome)
         except Exception as error:
             try:
                 self._bridge.failed.emit(revision, error)
             except RuntimeError:
                 pass
+            return
+        try:
+            self._bridge.completed.emit(revision, outcome)
+        except RuntimeError:
+            # The editor may be destroyed while a serialized render finishes.
+            pass
 
     def _accept_preview(self, revision: int, outcome: Any) -> None:
         if self._disposed or revision != self._revision:
@@ -258,7 +263,8 @@ class PlotEditor(QWidget):
                 ValueError("A .csv plot-data destination is required."), "Export unavailable."
             )
             return
-        self.export_plot_data(destination)
+        overwrite = _check_control(self._controls, "overwrite").isChecked()
+        self.export_plot_data(destination, overwrite=overwrite)
 
     def _application_service(self) -> PlotEditorService:
         if self._service is None:
