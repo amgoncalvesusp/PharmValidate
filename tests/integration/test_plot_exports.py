@@ -324,6 +324,51 @@ def test_enrichment_and_score_distributions_support_multiple_overlays(
     assert {row["experimental_class"] for row in distribution_rows} == {"active", "decoy"}
 
 
+def test_score_distribution_overlays_share_histogram_bins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_bins: list[tuple[float, ...]] = []
+    original_hist = __import__("matplotlib.axes").axes.Axes.hist
+
+    def _record_hist(self, *args: object, **kwargs: object) -> tuple[object, object, object]:
+        bins = kwargs.get("bins")
+        if not isinstance(bins, list | tuple):
+            pytest.fail("score distribution renderer must pass explicit shared histogram bins")
+        captured_bins.append(tuple(float(value) for value in bins))
+        return original_hist(self, *args, **kwargs)
+
+    monkeypatch.setattr("matplotlib.axes.Axes.hist", _record_hist)
+    distribution_spec = get_plot_preset("presentation", PlotType.SCORE_DISTRIBUTION).model_copy(
+        update={"export_format": ExportFormat.PNG}
+    )
+
+    render_score_distributions(
+        {
+            "model-a": _input([1, 1, 0, 0], [1.0, 1.1, 1.2, 1.3], parent_prefix="A"),
+            "model-b": _input([1, 1, 0, 0], [10.0, 10.1, 10.2, 10.3], parent_prefix="B"),
+        },
+        distribution_spec,
+        tmp_path / "scores.png",
+    )
+
+    assert len(captured_bins) == 4
+    assert len({bins for bins in captured_bins}) == 1
+    assert captured_bins[0][0] <= 1.0
+    assert captured_bins[0][-1] >= 10.3
+
+
+def test_plot_data_exports_sanitize_formula_like_text_cells(tmp_path: Path) -> None:
+    result = _input([1, 0], [2.0, 1.0], parent_prefix="=series")
+
+    data_path = export_score_distribution_data({"=series": result}, tmp_path / "scores.csv")
+
+    rows = _rows(data_path)
+    assert rows[0]["series"] == "'=series"
+    assert rows[0]["parent_molecule_id"] == "'=series-000"
+    assert rows[1]["score"] == "1.0"
+
+
 def test_export_boundaries_require_matching_extension_and_explicit_overwrite(
     tmp_path: Path,
 ) -> None:

@@ -41,9 +41,10 @@ def render_score_distributions(
         _scores(result, dataset_class) for _, result in series for dataset_class in DatasetClass
     ):
         raise ValueError("Score distributions require at least one finite valid score.")
+    shared_bins = _shared_histogram_bins(series)
     figure, axis = create_figure(specification)
     for index, (label, result) in enumerate(series):
-        _plot_classes(axis, result, label, index, specification)
+        _plot_classes(axis, result, label, index, specification, shared_bins)
     finalize_figure(figure, axis, specification)
     return export_figure(figure, specification, destination, overwrite=overwrite)
 
@@ -85,6 +86,7 @@ def _plot_classes(
     label: str,
     index: int,
     spec: PlotSpecification,
+    shared_bins: tuple[float, ...],
 ) -> None:
     for dataset_class, line_style in (
         (DatasetClass.ACTIVE, spec.line.style.value),
@@ -94,7 +96,7 @@ def _plot_classes(
         if values:
             axis.hist(
                 values,
-                bins=min(20, max(1, len(values))),
+                bins=shared_bins,
                 histtype="step",
                 color=_series_color(index, spec),
                 linewidth=spec.line.width,
@@ -102,6 +104,28 @@ def _plot_classes(
                 alpha=spec.line.alpha,
                 label=f"{label} — {dataset_class.value}",
             )
+
+
+def _shared_histogram_bins(
+    results: tuple[tuple[str, ValidationInput], ...],
+) -> tuple[float, ...]:
+    all_scores = tuple(
+        score
+        for _, result in results
+        for dataset_class in DatasetClass
+        for score in _scores(result, dataset_class)
+    )
+    if not all_scores:
+        raise ValueError("Score distributions require at least one finite valid score.")
+    lower = min(all_scores)
+    upper = max(all_scores)
+    if lower == upper:
+        margin = 0.5 if lower == 0 else abs(lower) * 0.05
+        lower -= margin
+        upper += margin
+    bin_count = min(20, max(1, len(all_scores)))
+    step = (upper - lower) / bin_count
+    return tuple(lower + (step * index) for index in range(bin_count + 1))
 
 
 def _scores(result: ValidationInput, dataset_class: DatasetClass) -> tuple[float, ...]:

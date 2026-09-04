@@ -28,6 +28,7 @@ _FORMAT_SUFFIXES: Mapping[ExportFormat, frozenset[str]] = {
     ExportFormat.PDF: frozenset({".pdf"}),
 }
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
 def create_figure(specification: PlotSpecification) -> tuple[Figure, Axes]:
@@ -103,7 +104,7 @@ def export_csv_rows(
         buffer, fieldnames=fieldnames, extrasaction="raise", lineterminator="\n"
     )
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows(_sanitize_csv_rows(rows))
     _write_bytes(path, buffer.getvalue().encode("utf-8"), overwrite=overwrite)
     return path
 
@@ -195,6 +196,24 @@ def _write_bytes(path: Path, content: bytes, *, overwrite: bool) -> None:
         _publish(temporary, path, overwrite=overwrite)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _sanitize_csv_rows(
+    rows: Sequence[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    return tuple(
+        {field: _sanitize_csv_value(value) for field, value in row.items()}
+        for row in rows
+    )
+
+
+def _sanitize_csv_value(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    stripped = value.lstrip()
+    if stripped.startswith(_RISKY_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
 
 
 __all__ = [
