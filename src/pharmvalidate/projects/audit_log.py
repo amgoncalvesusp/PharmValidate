@@ -91,6 +91,7 @@ class AuditLog:
         warning_id: str | None = None,
     ) -> AuditEntry:
         self._reject_symlink_path()
+        self._validate_existing_history()
         entry = AuditEntry(
             action_code=action_code,
             run_id=run_id,
@@ -133,20 +134,35 @@ class AuditLog:
         )
 
     def read_entries(self) -> tuple[AuditEntry, ...]:
+        self._reject_symlink_path()
         if not self.path.exists():
             return ()
-        self._reject_symlink_path()
         try:
-            lines = self.path.read_text(encoding="utf-8", errors="strict").splitlines()
-            return tuple(
-                _parse_entry(line, line_number=index) for index, line in enumerate(lines, 1)
-            )
+            return _parse_history(self.path.read_bytes())
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise AuditLogError(f"Audit log '{self.path}' is invalid: {exc}") from exc
 
     def _reject_symlink_path(self) -> None:
         if self.path.is_symlink():
             raise AuditLogError("Audit log must not be a symbolic link.")
+
+    def _validate_existing_history(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            _parse_history(self.path.read_bytes())
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise AuditLogError(f"Audit log '{self.path}' is invalid: {exc}") from exc
+
+
+def _parse_history(payload: bytes) -> tuple[AuditEntry, ...]:
+    if not payload:
+        return ()
+    if not payload.endswith(b"\n"):
+        raise ValueError("non-empty audit history must end with a final LF")
+    text = payload.decode("utf-8", errors="strict")
+    lines = text.splitlines()
+    return tuple(_parse_entry(line, line_number=index) for index, line in enumerate(lines, 1))
 
 
 def _parse_entry(line: str, *, line_number: int) -> AuditEntry:

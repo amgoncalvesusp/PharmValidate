@@ -63,7 +63,7 @@ def migrate_project(
     from_version: int,
     to_version: int,
 ) -> dict[str, object]:
-    if isinstance(from_version, bool) or isinstance(to_version, bool):
+    if type(from_version) is not int or type(to_version) is not int:
         raise ValueError("Project schema versions must be integers.")
     if from_version < 0 or to_version < from_version:
         raise ValueError("Project schema migration versions are invalid.")

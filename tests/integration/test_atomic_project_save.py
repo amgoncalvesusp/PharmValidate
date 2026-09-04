@@ -89,3 +89,26 @@ def test_successful_save_is_valid_json_and_updates_store_state(tmp_path: Path) -
     assert store.manifest.metadata.description == "updated"
     assert decoded["metadata"]["description"] == "updated"
     assert ProjectStore.open(root).manifest == saved
+
+
+def test_create_never_overwrites_manifest_won_by_concurrent_creator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    manifest_path = root / "project.json"
+    concurrent_bytes = b'{"owner":"concurrent creator"}\n'
+    original_open = store_module.os.open
+
+    def _race_open(path, flags: int, mode: int = 0o777) -> int:
+        if Path(path) == manifest_path and flags & store_module.os.O_EXCL:
+            manifest_path.write_bytes(concurrent_bytes)
+        return original_open(path, flags, mode)
+
+    monkeypatch.setattr(store_module.os, "open", _race_open)
+
+    with pytest.raises(ProjectPersistenceError, match="already exists"):
+        ProjectStore.create(root, _manifest("losing creator"))
+    assert manifest_path.read_bytes() == concurrent_bytes
+    assert list(root.glob(".project_*.json")) == []

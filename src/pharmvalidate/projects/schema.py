@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Any, Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import Field, field_serializer, field_validator, model_validator
@@ -18,17 +20,37 @@ from pharmvalidate.version import __version__
 PROJECT_SCHEMA_VERSION = 1
 
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
-_COORDINATE_PAYLOAD_KEYS = frozenset(
+_DIRECT_PAYLOAD_KEYS = frozenset(
     {
+        "atom_coordinates",
+        "atom_positions",
+        "atomic_coordinates",
+        "atomic_positions",
+        "conformer_coordinates",
+        "conformer_coords",
+        "conformer_geometry",
         "coordinate_blob",
         "coordinates",
+        "coords",
+        "geometry",
         "molecular_coordinates",
+        "molecular_geometry",
         "mol_block",
         "molblock",
         "pdb_block",
         "structure_blob",
+        "structure_payload",
+        "xyz",
     }
 )
+_COORDINATE_TOKENS = frozenset(
+    {"coordinate", "coordinates", "coord", "coords", "geometry", "position", "positions", "xyz"}
+)
+_MOLECULAR_TOKENS = frozenset({"atom", "atomic", "conformer", "molecule", "molecular", "structure"})
+_PAYLOAD_TOKENS = frozenset({"array", "blob", "block", "data", "payload", "values"})
+_INVALID_WINDOWS_CHARACTERS = frozenset('<>:"|?*')
+_WINDOWS_DEVICE_STEMS = frozenset({"AUX", "CON", "NUL", "PRN"})
+_WINDOWS_NUMBERED_DEVICE = re.compile(r"^(?:COM|LPT)[1-9]$")
 
 
 def validate_relative_locator(value: str) -> str:
@@ -45,7 +67,21 @@ def validate_relative_locator(value: str) -> str:
         raise ValueError("locator must not contain empty, current, or parent path segments.")
     if path.is_absolute():
         raise ValueError("locator must be relative to the project root.")
+    for part in parts:
+        _validate_locator_segment(part)
     return path.as_posix()
+
+
+def _validate_locator_segment(segment: str) -> None:
+    if any(character in _INVALID_WINDOWS_CHARACTERS for character in segment):
+        raise ValueError("locator contains a character forbidden in portable file names.")
+    if any(unicodedata.category(character) == "Cc" for character in segment):
+        raise ValueError("locator contains a control character.")
+    if segment.endswith((".", " ")):
+        raise ValueError("locator segments must not end with a dot or space.")
+    device_stem = segment.split(".", 1)[0].rstrip(" ").upper()
+    if device_stem in _WINDOWS_DEVICE_STEMS or _WINDOWS_NUMBERED_DEVICE.fullmatch(device_stem):
+        raise ValueError("locator contains a reserved Windows device component.")
 
 
 def _nonempty_text(value: str, *, field_name: str) -> str:
@@ -58,16 +94,31 @@ def _nonempty_text(value: str, *, field_name: str) -> str:
 def _reject_coordinate_payloads(value: object, *, location: str = "settings") -> None:
     if isinstance(value, Mapping):
         for key, item in value.items():
-            normalized_key = key.strip().lower().replace("-", "_").replace(" ", "_")
-            if normalized_key in _COORDINATE_PAYLOAD_KEYS:
+            if not isinstance(key, str):
+                raise ValueError(f"{location} keys must be strings.")
+            if _is_coordinate_payload_key(key):
                 raise ValueError(
-                    f"{location} must not embed molecular coordinate payloads; "
-                    "use an artifact locator."
+                    f"{location} must not embed molecular coordinate or structure payloads; "
+                    "use an artifact locator instead."
                 )
             _reject_coordinate_payloads(item, location=f"{location}.{key}")
     elif isinstance(value, tuple | list):
         for index, item in enumerate(value):
             _reject_coordinate_payloads(item, location=f"{location}[{index}]")
+
+
+def _is_coordinate_payload_key(key: str) -> bool:
+    tokens = tuple(re.findall(r"[a-z0-9]+", key.casefold()))
+    normalized = "_".join(tokens)
+    if normalized in _DIRECT_PAYLOAD_KEYS:
+        return True
+    token_set = set(tokens)
+    coordinate_tokens = token_set & _COORDINATE_TOKENS
+    if coordinate_tokens and (
+        len(tokens) == 1 or token_set & _MOLECULAR_TOKENS or token_set & _PAYLOAD_TOKENS
+    ):
+        return True
+    return "structure" in token_set and bool(token_set & _PAYLOAD_TOKENS)
 
 
 class ProjectMetadata(FrozenDomainModel):
@@ -201,6 +252,19 @@ class ProjectManifest(FrozenDomainModel):
     @field_serializer("settings")
     def _serialize_settings(self, value: Mapping[str, object]) -> object:
         return thaw_json_value(value)
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        payload = self.model_dump(mode="python", round_trip=True)
+        if update:
+            payload = {**payload, **dict(update)}
+        if deep:
+            payload = deepcopy(payload)
+        return type(self).model_validate(payload)
 
 
 def _require_unique(values, *, field_name: str) -> None:

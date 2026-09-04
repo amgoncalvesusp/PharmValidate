@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -119,6 +120,54 @@ def test_manifest_is_metadata_only_strict_and_deeply_immutable(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
+    "settings",
+    [
+        {"coords": [[0.0, 1.0, 2.0]]},
+        {"xyz": [[0.0, 1.0, 2.0]]},
+        {"conformer coordinates": [[0.0, 1.0, 2.0]]},
+        {"nested": {"conformer_coords": [[0.0, 1.0, 2.0]]}},
+        {"nested": {"atom_positions": [[0.0, 1.0, 2.0]]}},
+        {"structure_payload": "embedded mol block"},
+    ],
+)
+def test_manifest_rejects_coordinate_and_structure_payload_aliases(
+    settings: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match="coordinate|structure"):
+        ProjectManifest(
+            metadata=ProjectMetadata(name="Unsafe settings"),
+            settings=settings,
+        )
+
+
+def test_manifest_allows_coordinate_method_metadata_but_rejects_non_string_keys() -> None:
+    manifest = ProjectManifest(
+        metadata=ProjectMetadata(name="Metadata-only settings"),
+        settings={"coordinate_method": "ETKDGv3"},
+    )
+    assert manifest.settings["coordinate_method"] == "ETKDGv3"
+
+    with pytest.raises(ValidationError, match="keys must be strings"):
+        ProjectManifest(
+            metadata=ProjectMetadata(name="Invalid mapping key"),
+            settings={1: "not a JSON object key"},  # type: ignore[dict-item]
+        )
+
+
+def test_manifest_model_copy_revalidates_all_updates() -> None:
+    original = _manifest()
+    copied = original.model_copy(update={"settings": {"seed": 23}}, deep=True)
+
+    assert copied is not original
+    assert copied.settings["seed"] == 23
+    assert original.settings["seed"] == 17
+    with pytest.raises(ValidationError, match="coordinate"):
+        original.model_copy(update={"settings": {"coords": [[0.0, 1.0, 2.0]]}})
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        original.model_copy(update={"coordinate_blob": [[0.0, 1.0, 2.0]]})
+
+
+@pytest.mark.parametrize(
     "locator",
     [
         "",
@@ -133,6 +182,24 @@ def test_manifest_is_metadata_only_strict_and_deeply_immutable(tmp_path: Path) -
         "artifacts//results.csv",
         "artifacts/./results.csv",
         "artifacts/results.csv\x00ignored",
+        "artifacts/CON",
+        "artifacts/con.txt",
+        "artifacts/PRN.csv",
+        "artifacts/AUX",
+        "artifacts/NUL.json",
+        "artifacts/COM1.dat",
+        "artifacts/com9",
+        "artifacts/LPT1.txt",
+        "artifacts/lpt9",
+        "artifacts/results.csv:secret",
+        "artifacts/bad<name.csv",
+        'artifacts/bad"name.csv',
+        "artifacts/bad|name.csv",
+        "artifacts/bad?name.csv",
+        "artifacts/bad*name.csv",
+        "artifacts/trailing-space ",
+        "artifacts/trailing-dot.",
+        "artifacts/control\x1f.csv",
     ],
 )
 def test_artifact_locator_rejects_nonportable_or_escaping_paths(locator: str) -> None:
@@ -202,6 +269,22 @@ def test_v0_migration_is_pure_and_produces_valid_v1_manifest() -> None:
     assert manifest.artifacts[0].locator == "artifacts/legacy.csv"
     with pytest.raises(ValueError, match="No migration path"):
         migrate_project(legacy, from_version=0, to_version=2)
+
+
+@pytest.mark.parametrize(
+    ("from_version", "to_version"),
+    [(0.0, 1), (0, 1.0), ("0", 1), (0, "1"), (None, 1)],
+)
+def test_migration_rejects_every_non_integer_version(
+    from_version: object,
+    to_version: object,
+) -> None:
+    with pytest.raises(ValueError, match="must be integers"):
+        migrate_project(
+            {"schema_version": 0},
+            from_version=cast(Any, from_version),
+            to_version=cast(Any, to_version),
+        )
 
 
 def test_open_migrates_v0_and_strictly_rejects_duplicate_or_nonfinite_json(
@@ -276,6 +359,48 @@ def test_audit_log_rejects_duplicate_json_keys(tmp_path: Path) -> None:
         audit.read_entries()
 
 
+def test_audit_log_rejects_extra_fields_without_rewriting_history(tmp_path: Path) -> None:
+    audit = AuditLog(tmp_path / "project")
+    audit.path.parent.mkdir(parents=True)
+    original = (
+        b'{"timestamp":"2026-09-04T00:00:00Z","action_code":"warning.created",'
+        b'"run_id":"run-001","summary":"x","unexpected":"hostile"}\n'
+    )
+    audit.path.write_bytes(original)
+
+    with pytest.raises(AuditLogError, match="extra_forbidden"):
+        audit.read_entries()
+    assert audit.path.read_bytes() == original
+
+
+def test_audit_append_validates_existing_history_and_requires_final_lf(tmp_path: Path) -> None:
+    audit = AuditLog(tmp_path / "project")
+    audit.path.parent.mkdir(parents=True)
+    truncated = (
+        b'{"timestamp":"2026-09-04T00:00:00Z","action_code":"warning.created",'
+        b'"run_id":"run-001","summary":"valid but missing final LF"}'
+    )
+    audit.path.write_bytes(truncated)
+
+    with pytest.raises(AuditLogError, match="final LF"):
+        audit.append(
+            action_code="warning.reviewed",
+            run_id="run-001",
+            summary="must not concatenate onto truncated history",
+        )
+    assert audit.path.read_bytes() == truncated
+
+    corrupt = b'{"not":"an audit entry"}\n'
+    audit.path.write_bytes(corrupt)
+    with pytest.raises(AuditLogError, match="invalid"):
+        audit.append(
+            action_code="warning.reviewed",
+            run_id="run-001",
+            summary="must not append after corrupt history",
+        )
+    assert audit.path.read_bytes() == corrupt
+
+
 def test_audit_log_rejects_symbolic_link_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -299,5 +424,29 @@ def test_audit_log_rejects_symbolic_link_paths(
             run_id="run-001",
             summary="blocked symbolic-link write",
         )
+    with pytest.raises(AuditLogError, match="must not be a symbolic link"):
+        audit.read_entries()
+
+
+def test_audit_log_rejects_dangling_symlink_before_existence_shortcut(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audit = AuditLog(tmp_path / "project")
+    path_type = type(audit.path)
+    original_is_symlink = path_type.is_symlink
+    original_exists = path_type.exists
+
+    def _is_symlink(self: Path) -> bool:
+        return self == audit.path or original_is_symlink(self)
+
+    def _exists(self: Path) -> bool:
+        if self == audit.path:
+            return False
+        return original_exists(self)
+
+    monkeypatch.setattr(path_type, "is_symlink", _is_symlink)
+    monkeypatch.setattr(path_type, "exists", _exists)
+
     with pytest.raises(AuditLogError, match="must not be a symbolic link"):
         audit.read_entries()

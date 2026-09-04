@@ -33,9 +33,16 @@ class ProjectStore:
         project_root = Path(root).resolve()
         project_root.mkdir(parents=True, exist_ok=True)
         store = cls(project_root, _validated_manifest(manifest))
-        if store.manifest_path.exists():
-            raise ProjectPersistenceError(f"Project already exists at '{store.manifest_path}'.")
-        store.save(store.manifest)
+        try:
+            serialized = store._prepare_manifest(store.manifest)
+        except (ValueError, ValidationError, TypeError) as exc:
+            raise ProjectPersistenceError(f"Serialized manifest failed validation: {exc}") from exc
+        reservation = _reserve_manifest(store.manifest_path)
+        try:
+            _atomic_write(store.manifest_path, serialized)
+        except Exception:
+            _remove_owned_reservation(store.manifest_path, reservation)
+            raise
         return store
 
     @classmethod
@@ -64,15 +71,19 @@ class ProjectStore:
     def save(self, manifest: ProjectManifest) -> ProjectManifest:
         try:
             validated = _validated_manifest(manifest)
-            serialized = _serialize_manifest(validated)
-            _validate_serialized_manifest(serialized)
-            self._validate_locations(validated)
+            serialized = self._prepare_manifest(validated)
         except (ValueError, ValidationError, TypeError) as exc:
             raise ProjectPersistenceError(f"Serialized manifest failed validation: {exc}") from exc
 
         _atomic_write(self.manifest_path, serialized)
         self.manifest = validated
         return validated
+
+    def _prepare_manifest(self, manifest: ProjectManifest) -> bytes:
+        serialized = _serialize_manifest(manifest)
+        _validate_serialized_manifest(serialized)
+        self._validate_locations(manifest)
+        return serialized
 
     def resolve_artifact(self, artifact_id: str) -> Path:
         reference = next(
@@ -119,6 +130,32 @@ class ProjectStore:
 
 def _validated_manifest(manifest: ProjectManifest) -> ProjectManifest:
     return ProjectManifest.model_validate(manifest.model_dump(mode="json"))
+
+
+type _FileIdentity = tuple[int, int, int]
+
+
+def _reserve_manifest(destination: Path) -> _FileIdentity:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(destination, flags, 0o600)
+    except FileExistsError as exc:
+        raise ProjectPersistenceError(f"Project already exists at '{destination}'.") from exc
+    try:
+        metadata = os.fstat(descriptor)
+        return (metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns)
+    finally:
+        os.close(descriptor)
+
+
+def _remove_owned_reservation(destination: Path, identity: _FileIdentity) -> None:
+    try:
+        metadata = destination.stat(follow_symlinks=False)
+    except OSError:
+        return
+    observed = (metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns)
+    if observed == identity and metadata.st_size == 0:
+        destination.unlink(missing_ok=True)
 
 
 def _serialize_manifest(manifest: ProjectManifest) -> bytes:
