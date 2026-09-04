@@ -14,8 +14,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pharmvalidate.application import WorkflowModuleCommand, WorkflowModuleResult
-
 NavigationDestination = Literal[
     "new_project",
     "open_project",
@@ -23,10 +21,31 @@ NavigationDestination = Literal[
     "import_results",
     "help",
 ]
+ToolId = Literal[
+    "molecular_conversion",
+    "conformers",
+    "dataset",
+    "active_selection",
+    "decoy_audit",
+    "result_import",
+    "validation",
+    "plot_editor",
+    "report_generator",
+]
+ToolModuleId = Literal[
+    "chemistry.convert",
+    "chemistry.conformers",
+    "datasets.import",
+    "datasets.audit",
+    "pharmacophore.import",
+    "validation.roc",
+    "reporting.figures",
+    "reporting.report",
+]
 
 
 class WorkflowModulePlanningService(Protocol):
-    def plan_module(self, command: WorkflowModuleCommand) -> WorkflowModuleResult: ...
+    def plan_module(self, module_id: ToolModuleId) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,9 +56,9 @@ class NavigationIntent:
 
 @dataclass(frozen=True, slots=True)
 class ToolLaunchIntent:
-    tool_id: str
+    tool_id: ToolId
     label: str
-    command: WorkflowModuleCommand | None
+    module_id: ToolModuleId | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +70,10 @@ class _NavigationSpec:
 
 @dataclass(frozen=True, slots=True)
 class _ToolSpec:
-    tool_id: str
+    tool_id: ToolId
     label: str
     object_name: str
-    module_id: str | None
+    module_id: ToolModuleId | None
 
 
 _NAVIGATION_SPECS = (
@@ -123,7 +142,8 @@ class Workspace(QWidget):
         self.navigation_requested.emit(NavigationIntent(destination, spec.label))
         if destination == "run_tool":
             self.show_tool_launcher()
-        self.status_changed.emit(f"Selected: {spec.label}")
+        else:
+            self.status_changed.emit(f"Selected: {spec.label}")
 
     def show_tool_launcher(self) -> None:
         self._pages.setCurrentIndex(1)
@@ -135,13 +155,10 @@ class Workspace(QWidget):
 
     def launch_tool(self, tool_id: str) -> None:
         spec = _tool_spec(tool_id)
-        command = (
-            WorkflowModuleCommand(module_id=spec.module_id) if spec.module_id is not None else None
-        )
-        intent = ToolLaunchIntent(spec.tool_id, spec.label, command)
+        intent = ToolLaunchIntent(spec.tool_id, spec.label, spec.module_id)
         self.tool_launch_requested.emit(intent)
-        if command is not None:
-            self._plan_tool(spec, command)
+        if spec.module_id is not None:
+            self._plan_tool(spec, spec.module_id)
         else:
             self.status_changed.emit(f"Selected: {spec.label}")
 
@@ -151,9 +168,9 @@ class Workspace(QWidget):
         self._is_shutdown = True
         self._service = _ClosedService()
 
-    def _plan_tool(self, spec: _ToolSpec, command: WorkflowModuleCommand) -> None:
+    def _plan_tool(self, spec: _ToolSpec, module_id: ToolModuleId) -> None:
         try:
-            self._service.plan_module(command)
+            self._service.plan_module(module_id)
         except Exception as error:
             message = f"Could not prepare {spec.label}: {error}"
             self.application_error.emit(message)
@@ -196,8 +213,8 @@ class Workspace(QWidget):
 
 
 class _ClosedService:
-    def plan_module(self, command: WorkflowModuleCommand) -> WorkflowModuleResult:
-        del command
+    def plan_module(self, module_id: ToolModuleId) -> None:
+        del module_id
         raise RuntimeError("The desktop workspace is closed.")
 
 
@@ -218,7 +235,9 @@ def _tool_spec(tool_id: str) -> _ToolSpec:
 __all__ = [
     "NavigationDestination",
     "NavigationIntent",
+    "ToolId",
     "ToolLaunchIntent",
+    "ToolModuleId",
     "WorkflowModulePlanningService",
     "Workspace",
 ]

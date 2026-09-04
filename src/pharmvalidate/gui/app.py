@@ -6,10 +6,15 @@ from collections.abc import Sequence
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
-from pharmvalidate.application import WorkflowService
-
 from .main_window import MainWindow
-from .workspace import WorkflowModulePlanningService
+from .workspace import ToolModuleId, WorkflowModulePlanningService
+
+
+class _LazyWorkflowModulePlanningService:
+    def plan_module(self, module_id: ToolModuleId) -> None:
+        from pharmvalidate.application import WorkflowModuleCommand, WorkflowService
+
+        WorkflowService().plan_module(WorkflowModuleCommand(module_id=module_id))
 
 
 def ensure_application(arguments: Sequence[str] | None = None) -> QApplication:
@@ -28,7 +33,7 @@ def create_main_window(
 ) -> MainWindow:
     """Create a desktop shell backed only by an application-layer service."""
     ensure_application()
-    application_service = WorkflowService() if service is None else service
+    application_service = _LazyWorkflowModulePlanningService() if service is None else service
     return MainWindow(service=application_service)
 
 

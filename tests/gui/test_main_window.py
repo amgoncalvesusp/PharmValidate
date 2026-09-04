@@ -4,19 +4,17 @@ import ast
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QMenu, QProgressBar
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QProgressBar
 
-from pharmvalidate.application import WorkflowModuleCommand
 from pharmvalidate.gui.app import create_main_window, ensure_application
 from pharmvalidate.gui.main_window import MainWindow
-from pharmvalidate.gui.workspace import NavigationIntent, ToolLaunchIntent
+from pharmvalidate.gui.workspace import NavigationIntent, ToolLaunchIntent, ToolModuleId
 
 NAVIGATION_ENTRIES = (
     "New Validation Project",
@@ -39,11 +37,10 @@ TOOL_ENTRIES = (
 
 class RecordingWorkflowService:
     def __init__(self) -> None:
-        self.commands: list[WorkflowModuleCommand] = []
+        self.module_ids: list[ToolModuleId] = []
 
-    def plan_module(self, command: WorkflowModuleCommand) -> Any:
-        self.commands.append(command)
-        return object()
+    def plan_module(self, module_id: ToolModuleId) -> None:
+        self.module_ids.append(module_id)
 
 
 def _action(window: MainWindow, object_name: str) -> QAction:
@@ -142,13 +139,39 @@ def test_individual_tool_launcher_emits_commands_through_service(
 
     window.workspace.launch_tool("molecular_conversion")
     assert intents[-1].tool_id == "molecular_conversion"
-    assert intents[-1].command == WorkflowModuleCommand(module_id="chemistry.convert")
-    assert service.commands == [WorkflowModuleCommand(module_id="chemistry.convert")]
+    assert intents[-1].module_id == "chemistry.convert"
+    assert service.module_ids == ["chemistry.convert"]
 
     window.workspace.launch_tool("active_selection")
     assert intents[-1].tool_id == "active_selection"
-    assert intents[-1].command is None
-    assert service.commands == [WorkflowModuleCommand(module_id="chemistry.convert")]
+    assert intents[-1].module_id is None
+    assert service.module_ids == ["chemistry.convert"]
+
+
+def test_run_tool_navigation_preserves_launcher_guidance(window: MainWindow) -> None:
+    _action(window, "runToolAction").trigger()
+
+    status = window.findChild(QLabel, "statusMessage")
+    assert status is not None
+    assert status.text() == "Choose an individual tool"
+
+
+def test_default_application_service_adapter_plans_existing_module(
+    qapp: QApplication,
+) -> None:
+    main_window = create_main_window()
+    errors: list[str] = []
+    main_window.workspace.application_error.connect(errors.append)
+
+    main_window.workspace.launch_tool("report_generator")
+
+    status = main_window.findChild(QLabel, "statusMessage")
+    assert status is not None
+    assert status.text() == "Ready to open: Report Generator"
+    assert errors == []
+    main_window.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
 
 
 def test_gui_sources_import_only_application_boundary() -> None:
@@ -170,6 +193,21 @@ def test_gui_sources_import_only_application_boundary() -> None:
         )
 
     assert not forbidden.intersection(imported)
+
+
+def test_gui_module_loading_defers_application_imports() -> None:
+    gui_root = Path(__file__).parents[2] / "src" / "pharmvalidate" / "gui"
+
+    for source_path in gui_root.glob("*.py"):
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        top_level_application_imports = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.ImportFrom)
+            and node.module is not None
+            and node.module.startswith("pharmvalidate.application")
+        ]
+        assert not top_level_application_imports, source_path
 
 
 def test_close_requests_workspace_shutdown(qapp: QApplication) -> None:
