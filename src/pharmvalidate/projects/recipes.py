@@ -32,20 +32,7 @@ _UUID = re.compile(
     r"[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
-_IDENTITY_KEYS = frozenset(
-    {
-        "artifact_id",
-        "artifact_ids",
-        "project_id",
-        "project_ids",
-        "provenance_id",
-        "provenance_ids",
-        "run_id",
-        "run_ids",
-        "warning_id",
-        "warning_ids",
-    }
-)
+_IDENTITY_SUFFIXES = ("id", "ids", "uuid", "uuids")
 
 
 class _RecipeSafeLoader(yaml.SafeLoader):
@@ -140,6 +127,18 @@ class AnalysisRecipe(FrozenDomainModel):
             payload = deepcopy(payload)
         return type(self).model_validate(payload)
 
+    def copy(
+        self,
+        *,
+        include: Any = None,
+        exclude: Any = None,
+        update: dict[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        if include is not None or exclude is not None:
+            raise ValueError("AnalysisRecipe.copy does not support include/exclude projections.")
+        return self.model_copy(update=update, deep=deep)
+
     def to_json(self) -> str:
         return _serialize_json(self.model_dump(mode="json"))
 
@@ -198,7 +197,10 @@ def _reject_recipe_value(value: object, *, location: str) -> None:
             if not isinstance(key, str):
                 raise ValueError(f"{location} keys must be strings.")
             normalized_key = _normalize_key(key)
-            if normalized_key in _IDENTITY_KEYS or normalized_key.endswith("_uuid"):
+            if any(
+                normalized_key == suffix or normalized_key.endswith(f"_{suffix}")
+                for suffix in _IDENTITY_SUFFIXES
+            ):
                 raise ValueError(f"{location}.{key} is a project-specific identity key.")
             _reject_recipe_value(item, location=f"{location}.{key}")
         return

@@ -53,6 +53,10 @@ def test_analysis_recipe_json_and_real_yaml_roundtrip_is_deterministic(tmp_path:
         ({"value": "00000000-0000-4000-8000-000000000018"}, "UUID"),
         ({"artifact_id": "portable-looking"}, "identity key"),
         ({"nested": {"run_ids": ["run-1"]}}, "identity key"),
+        ({"input_artifact_id": "portable-looking"}, "identity key"),
+        ({"source_run_ids": ["run-1"]}, "identity key"),
+        ({"selected_project_id": "project-1"}, "identity key"),
+        ({"output_warning_uuids": ["warning-1"]}, "identity key"),
     ],
 )
 def test_analysis_recipe_rejects_project_paths_uris_uuids_and_identity_keys(
@@ -70,6 +74,8 @@ def test_analysis_recipe_rejects_nonfinite_and_model_copy_bypass() -> None:
     recipe = _recipe()
     with pytest.raises(ValidationError, match="absolute path"):
         recipe.model_copy(update={"config": {"input_root": "/tmp/bypass"}})
+    with pytest.raises(ValidationError, match="identity key"):
+        recipe.copy(update={"config": {"selected_project_id": "project-1"}})
 
 
 def test_analysis_recipe_rejects_duplicate_keys_in_json_and_yaml() -> None:

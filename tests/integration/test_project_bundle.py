@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import zipfile
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID
@@ -11,11 +12,13 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
+import pharmvalidate.projects.bundle_io as bundle_io_module
 import pharmvalidate.projects.bundles as bundles_module
 from pharmvalidate.projects.audit_log import AuditLog
 from pharmvalidate.projects.bundles import (
     BUNDLE_MANIFEST_FILENAME,
     BundleLimits,
+    BundleMember,
     BundleMode,
     ProjectBundleError,
     ProjectBundleManifest,
@@ -295,7 +298,7 @@ def test_bundle_import_enforces_configurable_archive_limit(tmp_path: Path) -> No
 
 
 def test_bundle_rejects_non_enum_mode_and_invalid_limit() -> None:
-    with pytest.raises(ValidationError, match="positive integers"):
+    with pytest.raises(ValidationError, match="greater than 0"):
         BundleLimits(max_members=0)
 
 
@@ -388,3 +391,231 @@ def test_referenced_manifest_cannot_embed_an_explicit_input() -> None:
                 ],
             }
         )
+
+
+def test_bundle_manifest_name_is_reserved_for_envelope_metadata(tmp_path: Path) -> None:
+    project_root = tmp_path / "reserved"
+    project_root.mkdir()
+    (project_root / BUNDLE_MANIFEST_FILENAME).write_text("artifact", encoding="utf-8")
+    manifest = _manifest().model_copy(
+        update={
+            "artifacts": (
+                ArtifactReference(
+                    artifact_id="reserved-artifact",
+                    kind="result",
+                    locator=BUNDLE_MANIFEST_FILENAME,
+                    run_id="run-001",
+                ),
+            )
+        }
+    )
+    store = ProjectStore.create(project_root, manifest)
+
+    with pytest.raises(ProjectBundleError, match="reserved"):
+        create_project_bundle(
+            store,
+            tmp_path / "reserved.zip",
+            mode=BundleMode.PORTABLE,
+            input_artifact_ids=(),
+        )
+
+    with pytest.raises(ValidationError, match="reserved"):
+        BundleMember(
+            path=BUNDLE_MANIFEST_FILENAME,
+            sha256="0" * 64,
+            size_bytes=1,
+            member_kind="artifact",
+            artifact_id="reserved-artifact",
+        )
+
+
+def test_referenced_bundle_rejects_locator_alias_to_omitted_input(tmp_path: Path) -> None:
+    project_root = tmp_path / "aliased"
+    (project_root / "artifacts").mkdir(parents=True)
+    shared = project_root / "artifacts" / "shared.csv"
+    shared.write_text("secret input bytes", encoding="utf-8")
+    manifest = _manifest().model_copy(
+        update={
+            "artifacts": (
+                ArtifactReference(
+                    artifact_id="input-dataset",
+                    kind="input",
+                    locator="artifacts/shared.csv",
+                    run_id="run-001",
+                ),
+                ArtifactReference(
+                    artifact_id="analysis-result",
+                    kind="result",
+                    locator="artifacts/shared.csv",
+                    run_id="run-001",
+                ),
+            ),
+            "provenance_references": (),
+        }
+    )
+    store = ProjectStore.create(project_root, manifest)
+
+    with pytest.raises(ProjectBundleError, match="portable path collision|shared locator"):
+        create_project_bundle(
+            store,
+            tmp_path / "aliased.zip",
+            mode=BundleMode.REFERENCED,
+            input_artifact_ids=("input-dataset",),
+        )
+
+
+def test_referenced_bundle_rejects_hardlink_alias_to_omitted_input(tmp_path: Path) -> None:
+    project_root = tmp_path / "hardlinked"
+    (project_root / "artifacts").mkdir(parents=True)
+    input_path = project_root / "artifacts" / "input.csv"
+    result_path = project_root / "artifacts" / "result.csv"
+    input_path.write_text("secret input bytes", encoding="utf-8")
+    os.link(input_path, result_path)
+    manifest = _manifest().model_copy(
+        update={
+            "artifacts": (
+                ArtifactReference(
+                    artifact_id="input-dataset",
+                    kind="input",
+                    locator="artifacts/input.csv",
+                    run_id="run-001",
+                ),
+                ArtifactReference(
+                    artifact_id="analysis-result",
+                    kind="result",
+                    locator="artifacts/result.csv",
+                    run_id="run-001",
+                ),
+            ),
+            "provenance_references": (),
+        }
+    )
+    store = ProjectStore.create(project_root, manifest)
+
+    with pytest.raises(ProjectBundleError, match="physical file"):
+        create_project_bundle(
+            store,
+            tmp_path / "hardlinked.zip",
+            mode=BundleMode.REFERENCED,
+            input_artifact_ids=("input-dataset",),
+        )
+
+
+def test_bundle_import_applies_dedicated_small_manifest_limit(tmp_path: Path) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    oversized = b"{" + b" " * (1024 * 1024) + b"}"
+    with NamedTemporaryFile(delete=False, suffix=".zip", dir=tmp_path) as handle:
+        rewritten = Path(handle.name)
+    try:
+        with zipfile.ZipFile(bundle_path) as source, zipfile.ZipFile(rewritten, "w") as target:
+            for member in source.infolist():
+                payload = source.read(member.filename)
+                if member.filename == BUNDLE_MANIFEST_FILENAME:
+                    payload = oversized
+                target.writestr(member, payload)
+            target.comment = b"PHARMVALIDATE-MANIFEST-SHA256:" + sha256(
+                oversized
+            ).hexdigest().encode("ascii")
+        os.replace(rewritten, bundle_path)
+    finally:
+        rewritten.unlink(missing_ok=True)
+
+    with pytest.raises(ProjectBundleError, match="manifest byte limit"):
+        import_project_bundle(bundle_path, tmp_path / "oversized-manifest")
+
+
+def test_bundle_member_bounds_identifiers_and_requires_nfc_paths() -> None:
+    with pytest.raises(ValidationError, match="artifact_id.*length"):
+        BundleMember(
+            path="artifact.csv",
+            sha256="0" * 64,
+            size_bytes=1,
+            member_kind="artifact",
+            artifact_id="x" * 257,
+        )
+    with pytest.raises(ValidationError, match="NFC"):
+        BundleMember(
+            path="artifacts/cafe\u0301.csv",
+            sha256="0" * 64,
+            size_bytes=1,
+            member_kind="artifact",
+            artifact_id="result",
+        )
+
+
+def test_bundle_export_detects_source_swap_between_lstat_and_open(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = _store(tmp_path)
+    source = store.root / "artifacts" / "input.csv"
+    original_open = bundle_io_module.os.open
+    swapped = False
+
+    def _swap_then_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        if Path(path) == source and not swapped:
+            swapped = True
+            source.unlink()
+            source.write_text("replacement bytes", encoding="utf-8")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(bundle_io_module.os, "open", _swap_then_open)
+    with pytest.raises(ProjectBundleError, match="changed during verified open"):
+        create_project_bundle(
+            store,
+            tmp_path / "swapped.zip",
+            mode=BundleMode.PORTABLE,
+            input_artifact_ids=("input-dataset",),
+        )
+    assert not tuple(tmp_path.glob(".swapped*-snapshot-*"))
+
+
+def test_bundle_import_uses_exclusive_cooperating_writer_lock(tmp_path: Path) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    destination = tmp_path / "locked"
+    lock = tmp_path / ".locked.import.lock"
+    lock.write_text("other writer", encoding="utf-8")
+
+    with pytest.raises(ProjectBundleError, match="already in progress"):
+        import_project_bundle(bundle_path, destination)
+
+    assert not destination.exists()
+    assert lock.read_text(encoding="utf-8") == "other writer"
+
+
+def test_bundle_import_race_never_removes_external_destination(tmp_path: Path, monkeypatch) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    destination = tmp_path / "raced"
+
+    def _race_rename(_source: Path, target: Path) -> None:
+        target.mkdir()
+        (target / "external.txt").write_text("external", encoding="utf-8")
+        raise FileExistsError("simulated destination race")
+
+    monkeypatch.setattr(bundles_module.os, "rename", _race_rename)
+    with pytest.raises(ProjectBundleError, match="simulated destination race"):
+        import_project_bundle(bundle_path, destination)
+
+    assert (destination / "external.txt").read_text(encoding="utf-8") == "external"
+
+
+def test_bundle_import_removes_just_published_destination_on_post_open_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    destination = tmp_path / "post-open"
+    original_open = ProjectStore.open
+    call_count = 0
+
+    def _fail_second_open(cls, root: Path):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise RuntimeError("simulated post-publish validation failure")
+        return original_open(root)
+
+    monkeypatch.setattr(ProjectStore, "open", classmethod(_fail_second_open))
+    with pytest.raises(ProjectBundleError, match="not a valid project"):
+        import_project_bundle(bundle_path, destination)
+
+    assert not destination.exists()
