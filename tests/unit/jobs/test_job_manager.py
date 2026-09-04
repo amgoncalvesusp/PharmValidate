@@ -4,9 +4,11 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
+from typing import Any
 
 import pytest
 
+from pharmvalidate.jobs.cancellation import CancellationToken
 from pharmvalidate.jobs.manager import (
     DispatchMode,
     JobManager,
@@ -109,6 +111,13 @@ def _invalid_progress_runner(cancellation_token, emit_progress) -> dict[str, obj
         message="Invalid progress",
     )
     return {"cancelled": False}
+
+
+def _delayed_process_runner(cancellation_token, emit_progress) -> dict[str, object]:
+    time.sleep(0.2)
+    assert cancellation_token.is_cancelled is False
+    emit_progress(completed_units=1, total_units=1, message="Process completed")
+    return {"cancelled": False, "completed": True}
 
 
 def test_job_manager_cancels_queued_job_without_starting_it() -> None:
@@ -418,15 +427,73 @@ def test_submit_after_shutdown_is_rejected_without_leaking_job_record() -> None:
     assert manager._jobs == {}
 
 
+def test_completed_process_status_remains_stable_after_shutdown() -> None:
+    manager = JobManager(max_workers=1)
+    job_id = manager.submit(
+        "conformer.batch",
+        _progress_runner,
+        dispatch=DispatchMode.PROCESS,
+    )
+    _wait_until(lambda: manager.status(job_id).status is JobStatus.COMPLETED)
+
+    manager.shutdown()
+
+    assert manager.status(job_id).status is JobStatus.COMPLETED
+
+
+def test_nonblocking_shutdown_keeps_process_runtime_alive_until_job_finishes() -> None:
+    manager = JobManager(max_workers=1)
+    job_id = manager.submit(
+        "conformer.batch",
+        _delayed_process_runner,
+        dispatch=DispatchMode.PROCESS,
+    )
+    _wait_until(lambda: manager._jobs[job_id].future.running())
+
+    manager.shutdown(wait=False)
+    _wait_until(lambda: manager._jobs[job_id].future.done())
+
+    assert manager.status(job_id).status is JobStatus.COMPLETED
+
+
+def test_process_runtime_creation_failure_shuts_down_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shutdown_calls: list[bool] = []
+
+    class _FakeManager:
+        def shutdown(self) -> None:
+            shutdown_calls.append(True)
+
+    def _raise_executor_error(*, max_workers: int) -> object:
+        raise RuntimeError(f"executor unavailable for {max_workers} worker")
+
+    monkeypatch.setattr("pharmvalidate.jobs.manager.create_sync_manager", _FakeManager)
+    monkeypatch.setattr("pharmvalidate.jobs.manager.ProcessPoolExecutor", _raise_executor_error)
+    manager = JobManager(max_workers=1)
+    try:
+        with pytest.raises(RuntimeError, match="executor unavailable"):
+            manager._get_process_runtime()
+
+        assert shutdown_calls == [True]
+    finally:
+        manager.shutdown()
+
+
 def test_conformer_batch_job_adapter_forwards_manager_protocol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pharmvalidate.jobs import workers
 
-    token = object()
-    progress_callback = object()
+    token = CancellationToken()
+
+    def progress_callback(**kwargs: object) -> None:
+        return None
+
     expected_result = object()
     observed: dict[str, object] = {}
+    records: Any = ("parent",)
+    config: Any = "config"
 
     def _fake_run_conformer_batch(
         records,
@@ -436,14 +503,9 @@ def test_conformer_batch_job_adapter_forwards_manager_protocol(
         cancellation_token,
         callback,
     ):
-        observed.update(
-            records=records,
-            config=config,
-            output_dir=output_dir,
-            checkpoint=checkpoint,
-            cancellation_token=cancellation_token,
-            callback=callback,
-        )
+        observed.update(records=records, config=config, output_dir=output_dir)
+        observed.update(checkpoint=checkpoint, cancellation_token=cancellation_token)
+        observed["callback"] = callback
         return expected_result
 
     monkeypatch.setattr(workers, "run_conformer_batch", _fake_run_conformer_batch)
@@ -451,8 +513,8 @@ def test_conformer_batch_job_adapter_forwards_manager_protocol(
     result = workers.run_conformer_batch_job(
         token,
         progress_callback,
-        ("parent",),
-        "config",
+        records,
+        config,
         "output",
         "checkpoint",
     )
