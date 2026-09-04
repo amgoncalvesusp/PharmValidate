@@ -31,6 +31,18 @@ from .pharmacophore import (
     ScoreDirection,
 )
 from .provenance import ProvenanceRecord
+from .plots import (
+    AxisSpecification,
+    ExportFormat,
+    FigureUnit,
+    LegendSpecification,
+    LineSpecification,
+    LineStyle,
+    PlotPresetId,
+    PlotSpecification,
+    PlotType,
+    StatisticalAnnotation,
+)
 from .validation import (
     ConfusionMetrics,
     RocPoint,
@@ -47,6 +59,7 @@ from .warnings import ScientificWarning, WarningCode
 
 __all__ = [
     "ColumnMapping",
+    "AxisSpecification",
     "ConformerRecord",
     "ConfusionMetrics",
     "DatasetAuditResult",
@@ -60,8 +73,13 @@ __all__ = [
     "DatasetRow",
     "DatasetSourceFormat",
     "EntityId",
+    "ExportFormat",
+    "FigureUnit",
     "HitStatus",
     "LineageIndex",
+    "LegendSpecification",
+    "LineSpecification",
+    "LineStyle",
     "MicrospeciesRecord",
     "MoleculeRecord",
     "PharmacophoreImportIssue",
@@ -71,12 +89,16 @@ __all__ = [
     "PharmacophoreObservation",
     "PharmacophoreSourceProvenance",
     "ProvenanceRecord",
+    "PlotPresetId",
+    "PlotSpecification",
+    "PlotType",
     "ScientificWarning",
     "ResultState",
     "RocPoint",
     "RocResult",
     "ScoreDirection",
     "StereoisomerRecord",
+    "StatisticalAnnotation",
     "ThresholdCandidate",
     "ThresholdMode",
     "ThresholdResult",
