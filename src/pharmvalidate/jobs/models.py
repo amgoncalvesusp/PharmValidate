@@ -23,6 +23,15 @@ RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _JOB_KIND = re.compile(r"^[a-z][a-z0-9_.-]*$")
 
 
+def require_job_type_identifier(value: str, *, field_name: str = "job_type") -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} must not be empty.")
+    if _JOB_KIND.fullmatch(normalized) is None:
+        raise ValueError("job_type must use a stable lowercase dotted identifier.")
+    return normalized
+
+
 class ConformerBatchErrorCode(str, Enum):
     CHECKPOINT_MISMATCH = "CHECKPOINT_MISMATCH"
     EXPORT_BACKEND_UNAVAILABLE = "EXPORT_BACKEND_UNAVAILABLE"
@@ -524,8 +533,8 @@ class JobSnapshot(FrozenDomainModel):
         normalized = value.strip()
         if not normalized:
             raise ValueError(f"{info.field_name} must not be empty.")
-        if info.field_name == "job_type" and _JOB_KIND.fullmatch(normalized) is None:
-            raise ValueError("job_type must use a stable lowercase dotted identifier.")
+        if info.field_name == "job_type":
+            return require_job_type_identifier(normalized, field_name=info.field_name)
         return normalized
 
     @field_validator("worker_count", "completed_units")
@@ -613,6 +622,7 @@ __all__ = [
     "JobSnapshot",
     "JobStatus",
     "RISKY_FORMULA_PREFIXES",
+    "require_job_type_identifier",
     "require_safe_identifier",
     "require_safe_relative_locator",
     "sanitize_parent_prefix",

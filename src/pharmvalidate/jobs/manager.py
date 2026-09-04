@@ -13,7 +13,13 @@ from uuid import uuid4
 
 from pharmvalidate.domain.ids import freeze_json_mapping
 from pharmvalidate.jobs.cancellation import CancellationToken
-from pharmvalidate.jobs.models import DispatchMode, JobProgressEvent, JobSnapshot, JobStatus
+from pharmvalidate.jobs.models import (
+    DispatchMode,
+    JobProgressEvent,
+    JobSnapshot,
+    JobStatus,
+    require_job_type_identifier,
+)
 
 JobRunner = Callable[..., object]
 ProgressCallback = Callable[..., None]
@@ -57,6 +63,7 @@ class _JobRecord:
     result_payload: Mapping[str, object] | None = None
     error_type: str | None = None
     error_message: str | None = None
+    finalized: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -101,7 +108,8 @@ class JobManager:
         total_units: int | None = None,
     ) -> str:
         normalized_type = _normalize_job_type(job_type)
-        resolved_dispatch = resolve_dispatch_mode(normalized_type, dispatch)
+        resolved_dispatch = _normalize_dispatch_mode(dispatch)
+        normalized_total_units = _normalize_total_units(total_units)
         job_id = str(uuid4())
         submitted_at = datetime.now(UTC)
         payload_kwargs = dict(kwargs or {})
@@ -117,7 +125,7 @@ class JobManager:
                 dispatch_mode=resolved_dispatch,
                 worker_count=self._worker_count,
                 submitted_at=submitted_at,
-                total_units=total_units,
+                total_units=normalized_total_units,
                 cancellation_handle=cancellation_handle,
                 future=placeholder_future,
                 progress_queue=progress_queue,
@@ -130,7 +138,7 @@ class JobManager:
                 dispatch_mode=resolved_dispatch,
                 worker_count=self._worker_count,
                 submitted_at=submitted_at,
-                total_units=total_units,
+                total_units=normalized_total_units,
                 cancellation_handle=cancellation_handle,
                 future=placeholder_future,
             )
@@ -176,6 +184,7 @@ class JobManager:
         with record.lock:
             self._drain_progress_queue(record)
             self._mark_started(record)
+            self._finalize_if_done(record)
             return self._build_snapshot(record)
 
     def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
@@ -211,19 +220,7 @@ class JobManager:
 
     def _finalize_record(self, record: _JobRecord, future: Future[object]) -> None:
         with record.lock:
-            self._drain_progress_queue(record)
-            if record.started_at is None and not future.cancelled():
-                record.started_at = datetime.now(UTC)
-            record.finished_at = datetime.now(UTC)
-            if future.cancelled():
-                return
-            try:
-                result = future.result()
-            except Exception as exc:
-                record.error_type = type(exc).__name__
-                record.error_message = str(exc)
-                return
-            record.result_payload = _serialize_result_payload(result)
+            self._finalize_done_record(record, future)
 
     def _mark_started(self, record: _JobRecord) -> None:
         if record.started_at is None and record.future.running():
@@ -269,6 +266,29 @@ class JobManager:
             if record.started_at is None:
                 record.started_at = event.timestamp
 
+    def _finalize_if_done(self, record: _JobRecord) -> None:
+        if record.finalized or not record.future.done():
+            return
+        self._finalize_done_record(record, record.future)
+
+    def _finalize_done_record(self, record: _JobRecord, future: Future[object]) -> None:
+        if record.finalized:
+            return
+        self._drain_progress_queue(record)
+        if record.started_at is None and not future.cancelled():
+            record.started_at = datetime.now(UTC)
+        record.finished_at = datetime.now(UTC)
+        record.finalized = True
+        if future.cancelled():
+            return
+        try:
+            result = future.result()
+        except Exception as exc:
+            record.error_type = type(exc).__name__
+            record.error_message = str(exc)
+            return
+        record.result_payload = _serialize_result_payload(result)
+
     def _require_job(self, job_id: str) -> _JobRecord:
         with self._lock:
             try:
@@ -287,10 +307,26 @@ class JobManager:
 
 
 def _normalize_job_type(value: str) -> str:
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError("job_type must not be empty.")
-    return normalized
+    return require_job_type_identifier(value)
+
+
+def _normalize_dispatch_mode(value: DispatchMode | str) -> DispatchMode:
+    if isinstance(value, DispatchMode):
+        return value
+    if not isinstance(value, str):
+        raise TypeError("dispatch must be a DispatchMode or string value.")
+    try:
+        return DispatchMode(value.strip().casefold())
+    except ValueError as exc:
+        raise ValueError("dispatch must be one of: auto, thread, process.") from exc
+
+
+def _normalize_total_units(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("total_units must be a positive integer when provided.")
+    return value
 
 
 def _build_progress_callback(

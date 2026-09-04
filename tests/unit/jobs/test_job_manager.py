@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 
 import pytest
 
@@ -192,6 +193,30 @@ def test_worker_policy_and_dispatch_resolution_follow_contract(
     assert resolve_dispatch_mode("io.parse", DispatchMode.PROCESS) is DispatchMode.PROCESS
 
 
+@pytest.mark.parametrize(
+    ("job_type", "total_units"),
+    [
+        ("IO.Parse", None),
+        ("io.parse", 0),
+    ],
+)
+def test_job_manager_rejects_invalid_submit_contract(
+    job_type: str,
+    total_units: int | None,
+) -> None:
+    manager = JobManager(max_workers=1)
+    try:
+        with pytest.raises(ValueError):
+            manager.submit(
+                job_type,
+                _progress_runner,
+                dispatch=DispatchMode.THREAD,
+                total_units=total_units,
+            )
+    finally:
+        manager.shutdown()
+
+
 def test_job_manager_records_typed_progress_events() -> None:
     manager = JobManager(max_workers=1)
     try:
@@ -234,4 +259,40 @@ def test_process_jobs_preserve_progress_emission_timestamps() -> None:
             "prepared_ids": ["parent-001", "parent-002"],
         }
     finally:
+        manager.shutdown()
+
+
+def test_job_manager_status_finalizes_completed_job_without_callback_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = JobManager(max_workers=1)
+    callback_registered = threading.Event()
+    callback_release = threading.Event()
+    original_add_done_callback = Future.add_done_callback
+
+    def _delayed_add_done_callback(self, fn):
+        def _wrapped(future):
+            callback_registered.set()
+            callback_release.wait(timeout=5.0)
+            fn(future)
+
+        return original_add_done_callback(self, _wrapped)
+
+    monkeypatch.setattr(
+        "pharmvalidate.jobs.manager.Future.add_done_callback",
+        _delayed_add_done_callback,
+    )
+    try:
+        job_id = manager.submit("io.parse", _progress_runner, dispatch=DispatchMode.THREAD)
+        _wait_until(callback_registered.is_set)
+        snapshot = manager.status(job_id)
+
+        assert snapshot.status is JobStatus.COMPLETED
+        assert snapshot.model_dump(mode="json")["result_payload"] == {
+            "cancelled": False,
+            "rows_loaded": 2,
+        }
+        callback_release.set()
+    finally:
+        callback_release.set()
         manager.shutdown()
