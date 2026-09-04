@@ -1,4 +1,18 @@
-from .commands import BuildWorkflowCommand, BuildWorkflowResult, run_build_workflow
+from .commands import (
+    BatchDatasetResult,
+    BatchRunCommand,
+    BatchRunResult,
+    BuildWorkflowCommand,
+    BuildWorkflowResult,
+    RunRecipeCommand,
+    RunRecipeResult,
+    WorkflowModuleCommand,
+    WorkflowModuleResult,
+    run_batch,
+    run_build_workflow,
+    run_recipe,
+    run_workflow_module,
+)
 from .services import WorkflowService
 from .workflows import (
     WorkflowDependencyError,
@@ -6,16 +20,30 @@ from .workflows import (
     WorkflowPlan,
     WorkflowState,
     build_workflow,
+    build_workflow_for_modules,
+    supported_workflow_modules,
 )
 
 __all__ = [
+    "BatchDatasetResult",
+    "BatchRunCommand",
+    "BatchRunResult",
     "BuildWorkflowCommand",
     "BuildWorkflowResult",
+    "RunRecipeCommand",
+    "RunRecipeResult",
     "WorkflowDependencyError",
+    "WorkflowModuleCommand",
+    "WorkflowModuleResult",
     "WorkflowNode",
     "WorkflowPlan",
     "WorkflowService",
     "WorkflowState",
+    "build_workflow_for_modules",
     "build_workflow",
+    "run_batch",
     "run_build_workflow",
+    "run_recipe",
+    "run_workflow_module",
+    "supported_workflow_modules",
 ]

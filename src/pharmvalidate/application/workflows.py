@@ -39,6 +39,12 @@ class _NodeDefinition:
 
 _NODE_DEFINITIONS: tuple[_NodeDefinition, ...] = (
     _NodeDefinition(
+        node_id="dataset_audit",
+        label="Audit active and decoy datasets",
+        requires=("active_decoy_dataset",),
+        produces=("dataset_audit_result",),
+    ),
+    _NodeDefinition(
         node_id="molecule_conversion",
         label="Convert raw structures to prepared molecules",
         requires=("raw_structure_file",),
@@ -114,6 +120,7 @@ _KNOWN_CONTRACTS = frozenset(
         "figure_artifacts",
         "report_artifact",
         "active_decoy_dataset",
+        "dataset_audit_result",
         "decoy_audit_result",
     }
 )
@@ -141,8 +148,82 @@ _CONTRACT_FIELDS = {
     "figure_artifacts": ("figure_paths",),
     "report_artifact": ("report_path",),
     "active_decoy_dataset": ("molecule_id", "experimental_class", "structure"),
+    "dataset_audit_result": ("issues", "is_valid", "warning_count"),
     "decoy_audit_result": ("issues", "is_valid", "warning_count"),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkflowModuleDefinition:
+    module_id: str
+    start_contract: str
+    end_contract: str
+    anchor_node_id: str
+    input_suffixes: tuple[str, ...] = ()
+
+
+_WORKFLOW_MODULE_DEFINITIONS: tuple[_WorkflowModuleDefinition, ...] = (
+    _WorkflowModuleDefinition(
+        module_id="chemistry.convert",
+        start_contract="raw_structure_file",
+        end_contract="prepared_molecules",
+        anchor_node_id="molecule_conversion",
+        input_suffixes=(".sdf", ".mol", ".mol2", ".pdb"),
+    ),
+    _WorkflowModuleDefinition(
+        module_id="chemistry.conformers",
+        start_contract="prepared_molecules",
+        end_contract="conformer_ensembles",
+        anchor_node_id="conformer_generation",
+    ),
+    _WorkflowModuleDefinition(
+        module_id="datasets.audit",
+        start_contract="active_decoy_dataset",
+        end_contract="dataset_audit_result",
+        anchor_node_id="dataset_audit",
+        input_suffixes=(".csv", ".xlsx"),
+    ),
+    _WorkflowModuleDefinition(
+        module_id="datasets.decoys",
+        start_contract="active_decoy_dataset",
+        end_contract="decoy_audit_result",
+        anchor_node_id="decoy_audit",
+        input_suffixes=(".csv", ".xlsx"),
+    ),
+    _WorkflowModuleDefinition(
+        module_id="datasets.import",
+        start_contract="pharmacophore_results_table",
+        end_contract="pharmacophore_import_result",
+        anchor_node_id="pharmacophore_results_import",
+        input_suffixes=(".csv", ".xlsx"),
+    ),
+    _WorkflowModuleDefinition(
+        module_id="pharmacophore.import",
+        start_contract="pharmacophore_results_table",
+        end_contract="pharmacophore_import_result",
+        anchor_node_id="pharmacophore_results_import",
+        input_suffixes=(".csv", ".xlsx"),
+    ),
+    _WorkflowModuleDefinition(
+        module_id="validation.roc",
+        start_contract="roc_ready_table",
+        end_contract="roc_result",
+        anchor_node_id="roc_analysis",
+    ),
+    _WorkflowModuleDefinition(
+        module_id="reporting.figures",
+        start_contract="roc_result",
+        end_contract="figure_artifacts",
+        anchor_node_id="figure_generation",
+    ),
+    _WorkflowModuleDefinition(
+        module_id="reporting.report",
+        start_contract="roc_result",
+        end_contract="report_artifact",
+        anchor_node_id="report_generation",
+    ),
+)
+_WORKFLOW_MODULES_BY_ID = {item.module_id: item for item in _WORKFLOW_MODULE_DEFINITIONS}
 
 
 def build_workflow(
@@ -225,12 +306,52 @@ def build_workflow(
     )
 
 
+def build_workflow_for_modules(module_ids: tuple[str, ...]) -> WorkflowPlan:
+    if not module_ids:
+        raise ValueError("module_ids must not be empty.")
+    modules = tuple(_require_known_module(module_id) for module_id in module_ids)
+    plan = build_workflow(modules[0].start_contract, modules[-1].end_contract)
+    _validate_module_order(plan, modules)
+    return plan
+
+
+def supported_input_suffixes_for_modules(module_ids: tuple[str, ...]) -> tuple[str, ...]:
+    modules = tuple(_require_known_module(module_id) for module_id in module_ids)
+    if not modules:
+        raise ValueError("module_ids must not be empty.")
+    suffixes = modules[0].input_suffixes
+    if not suffixes:
+        raise WorkflowDependencyError(
+            f"Module '{modules[0].module_id}' does not accept filesystem batch inputs."
+        )
+    return suffixes
+
+
+def supported_workflow_modules() -> tuple[str, ...]:
+    return tuple(item.module_id for item in _WORKFLOW_MODULE_DEFINITIONS)
+
+
 def _require_known_contract(value: str, *, field_name: str) -> None:
     if not isinstance(value, str):
         raise TypeError(f"{field_name} contract must be a string.")
     if value not in _KNOWN_CONTRACTS:
         known = ", ".join(sorted(_KNOWN_CONTRACTS))
         raise ValueError(f"Unknown {field_name} contract '{value}'. Known contracts: {known}.")
+
+
+def _require_known_module(module_id: str) -> _WorkflowModuleDefinition:
+    if not isinstance(module_id, str):
+        raise TypeError("module_ids entries must be strings.")
+    normalized = module_id.strip()
+    if not normalized:
+        raise ValueError("module_ids must not contain blank values.")
+    try:
+        return _WORKFLOW_MODULES_BY_ID[normalized]
+    except KeyError as exc:
+        known = ", ".join(sorted(_WORKFLOW_MODULES_BY_ID))
+        raise ValueError(
+            f"Unknown workflow module '{normalized}'. Known modules: {known}."
+        ) from exc
 
 
 def _normalize_node_ids(value: tuple[str, ...], *, field_name: str) -> tuple[str, ...]:
@@ -302,10 +423,33 @@ def _missing_contract_fields(
     return tuple(dict.fromkeys(fields))
 
 
+def _validate_module_order(
+    plan: WorkflowPlan,
+    modules: tuple[_WorkflowModuleDefinition, ...],
+) -> None:
+    positions: list[int] = []
+    for module in modules:
+        try:
+            positions.append(plan.active_node_ids.index(module.anchor_node_id))
+        except ValueError as exc:
+            raise WorkflowDependencyError(
+                f"Workflow from '{plan.start}' to '{plan.end}' does not include "
+                f"module '{module.module_id}'."
+            ) from exc
+    if positions != sorted(positions):
+        ordered = ", ".join(module.module_id for module in modules)
+        raise WorkflowDependencyError(
+            f"Workflow modules are not ordered along one valid dependency path: {ordered}."
+        )
+
+
 __all__ = [
     "WorkflowDependencyError",
     "WorkflowNode",
     "WorkflowPlan",
     "WorkflowState",
+    "build_workflow_for_modules",
     "build_workflow",
+    "supported_input_suffixes_for_modules",
+    "supported_workflow_modules",
 ]

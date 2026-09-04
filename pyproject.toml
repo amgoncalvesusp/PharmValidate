@@ -28,6 +28,9 @@ classifiers = [
   "Typing :: Typed",
 ]
 
+[project.scripts]
+pharmvalidate = "pharmvalidate.cli.main:main"
+
 [dependency-groups]
 dev = [
   "hypothesis>=6.112,<7.0",
