@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from pydantic import Field, field_serializer, field_validator
 
@@ -88,6 +90,7 @@ class AuditLog:
         related_artifact: str | None = None,
         warning_id: str | None = None,
     ) -> AuditEntry:
+        self._reject_symlink_path()
         entry = AuditEntry(
             action_code=action_code,
             run_id=run_id,
@@ -132,6 +135,7 @@ class AuditLog:
     def read_entries(self) -> tuple[AuditEntry, ...]:
         if not self.path.exists():
             return ()
+        self._reject_symlink_path()
         try:
             lines = self.path.read_text(encoding="utf-8", errors="strict").splitlines()
             return tuple(
@@ -139,6 +143,10 @@ class AuditLog:
             )
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise AuditLogError(f"Audit log '{self.path}' is invalid: {exc}") from exc
+
+    def _reject_symlink_path(self) -> None:
+        if self.path.is_symlink():
+            raise AuditLogError("Audit log must not be a symbolic link.")
 
 
 def _parse_entry(line: str, *, line_number: int) -> AuditEntry:
@@ -148,8 +156,22 @@ def _parse_entry(line: str, *, line_number: int) -> AuditEntry:
     def _reject_constant(value: str) -> object:
         raise ValueError(f"non-standard JSON constant '{value}' at line {line_number}")
 
-    payload = json.loads(line, parse_constant=_reject_constant)
-    return AuditEntry.model_validate(payload)
+    def _reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key '{key}' at line {line_number}")
+            result[key] = value
+        return result
+
+    payload = json.loads(
+        line,
+        parse_constant=_reject_constant,
+        object_pairs_hook=_reject_duplicates,
+    )
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"audit entry at line {line_number} must be a JSON object")
+    return AuditEntry.model_validate(cast(dict[str, object], payload))
 
 
 __all__ = ["AUDIT_LOG_FILENAME", "AuditEntry", "AuditLog", "AuditLogError"]

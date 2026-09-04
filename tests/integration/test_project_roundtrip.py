@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from pharmvalidate.projects.audit_log import AuditLog
+from pharmvalidate.projects.audit_log import AuditLog, AuditLogError
 from pharmvalidate.projects.migrations import migrate_project
 from pharmvalidate.projects.schema import (
     ArtifactReference,
@@ -261,3 +261,43 @@ def test_audit_log_appends_utc_entries_and_warning_reviews_preserve_history(
     assert all(offset is not None and offset.total_seconds() == 0 for offset in offsets)
     assert all(entry.warning_id == "warning-001" for entry in entries)
     assert len(audit.path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_audit_log_rejects_duplicate_json_keys(tmp_path: Path) -> None:
+    audit = AuditLog(tmp_path / "project")
+    audit.path.parent.mkdir(parents=True)
+    audit.path.write_text(
+        '{"timestamp":"2026-09-04T00:00:00Z","action_code":"warning.created",'
+        '"action_code":"warning.reviewed","run_id":"run-001","summary":"x"}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AuditLogError, match="duplicate JSON key 'action_code'"):
+        audit.read_entries()
+
+
+def test_audit_log_rejects_symbolic_link_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audit = AuditLog(tmp_path / "project")
+    audit.path.parent.mkdir(parents=True)
+    audit.path.write_text("", encoding="utf-8")
+    path_type = type(audit.path)
+    original_is_symlink = path_type.is_symlink
+
+    def _is_symlink(self: Path) -> bool:
+        if self == audit.path:
+            return True
+        return original_is_symlink(self)
+
+    monkeypatch.setattr(path_type, "is_symlink", _is_symlink)
+
+    with pytest.raises(AuditLogError, match="must not be a symbolic link"):
+        audit.append(
+            action_code="warning.created",
+            run_id="run-001",
+            summary="blocked symbolic-link write",
+        )
+    with pytest.raises(AuditLogError, match="must not be a symbolic link"):
+        audit.read_entries()
