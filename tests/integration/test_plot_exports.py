@@ -154,9 +154,7 @@ def test_axis_and_line_boundaries_reject_invalid_ranges_ticks_and_styles() -> No
         AxisSpecification(minimum=0, maximum=1, ticks=(0, 2), label="x")
     for invalid_color in ("#xyz", "#abcde"):
         with pytest.raises(ValidationError):
-            LineSpecification(
-                color=invalid_color, width=1, style=LineStyle.SOLID, alpha=1
-            )
+            LineSpecification(color=invalid_color, width=1, style=LineStyle.SOLID, alpha=1)
     with pytest.raises(ValidationError):
         LineSpecification(color="#123456", width=-1, style=LineStyle.SOLID, alpha=1)
 

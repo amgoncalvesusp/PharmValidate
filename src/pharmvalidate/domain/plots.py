@@ -10,7 +10,7 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 from .validation import RevalidatedFrozenModel
 
 PLOT_SPECIFICATION_SCHEMA_VERSION = "1"
-_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?")
+_HEX_COLOR = re.compile(r"(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})")
 _NAMED_COLORS = frozenset(
     {
         "black",
