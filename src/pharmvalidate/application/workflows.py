@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal, Self
 
-from pydantic import model_validator
+from pydantic import BaseModel, ValidationError, model_validator
 
 from pharmvalidate.domain.ids import FrozenDomainModel
 
@@ -346,6 +346,7 @@ def execute_workflow(
 ) -> Mapping[str, object]:
     validated = WorkflowPlan.model_validate_json(plan.model_dump_json())
     _validate_imported_evidence(validated, imported_evidence)
+    _validate_import_artifacts(validated, initial_evidence)
     available = dict(initial_evidence)
     if not _starts_with_import(validated):
         _require_evidence(validated.start, available)
@@ -569,6 +570,16 @@ def _validate_imported_evidence(plan: WorkflowPlan, evidence: Mapping[str, objec
         _validate_contract_value(contract, evidence[contract])
 
 
+def _validate_import_artifacts(plan: WorkflowPlan, evidence: Mapping[str, object]) -> None:
+    required = {artifact for node in plan.nodes for artifact in node.required_import_artifacts}
+    missing = required - set(evidence)
+    if missing:
+        names = ", ".join(sorted(missing))
+        raise WorkflowDependencyError(f"Workflow imported artifact evidence is missing: {names}.")
+    for contract in required:
+        _validate_contract_value(contract, evidence[contract])
+
+
 def _accept_imported_node(
     node: WorkflowNode,
     imported: Mapping[str, object],
@@ -650,9 +661,21 @@ def _matches_expected(
         return (
             isinstance(value, tuple)
             and bool(value)
-            and all(isinstance(item, item_type) for item in value)
+            and all(_valid_model(item, item_type) for item in value)
         )
-    return isinstance(value, expected)
+    return _valid_model(value, expected)
+
+
+def _valid_model(value: object, expected: type[object]) -> bool:
+    if not isinstance(value, expected):
+        return False
+    if not isinstance(value, BaseModel) or not issubclass(expected, BaseModel):
+        return True
+    try:
+        expected.model_validate(value.model_dump(mode="json", round_trip=True))
+    except (TypeError, ValueError, ValidationError):
+        return False
+    return True
 
 
 def _starts_with_import(plan: WorkflowPlan) -> bool:

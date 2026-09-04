@@ -38,6 +38,8 @@ from pharmvalidate.domain import (
     DatasetRow,
     DatasetSourceFormat,
     HitStatus,
+    PharmacophoreImportProvenance,
+    PharmacophoreImportResult,
     PharmacophoreObservation,
     PharmacophoreSourceProvenance,
     ResultState,
@@ -45,6 +47,7 @@ from pharmvalidate.domain import (
 )
 from pharmvalidate.domain.validation import ValidationInput
 from pharmvalidate.jobs.models import ConformerBatchResult
+from pharmvalidate.projects import ArtifactReference
 from pharmvalidate.validation import AggregationPolicy, collapse_to_parent
 
 
@@ -86,6 +89,24 @@ def _validation_input() -> ValidationInput:
     )
     collapsed = tuple(collapse_to_parent((item,), AggregationPolicy())[0] for item in observations)
     return ValidationInput.from_parent_results(collapsed)
+
+
+def _pharmacophore_import_result() -> PharmacophoreImportResult:
+    observations = tuple(
+        sample.source_result.source_observations[0] for sample in _validation_input().samples
+    )
+    source = observations[0].source_provenance.model_dump(mode="json")
+    source.pop("source_row_number")
+    provenance = PharmacophoreImportProvenance.model_validate(source)
+    row_numbers = tuple(item.source_row_number for item in observations)
+    return PharmacophoreImportResult(
+        provenance=provenance,
+        source_row_numbers=row_numbers,
+        observations=observations,
+        source_row_count=len(observations),
+        observation_count=len(observations),
+        issue_count=0,
+    )
 
 
 def _dataset_row(
@@ -150,6 +171,43 @@ def test_imported_node_declares_and_requires_typed_external_evidence() -> None:
             handlers={},
         )
 
+    imported_result = run_pharmacophore_import_command(
+        PharmacophoreImportCommand(
+            source_path="tests/fixtures/crossminer/project_generated_fit_results.csv",
+            score_field=CrossMinerScoreField.FIT,
+        )
+    ).result
+    imported_evidence = {"pharmacophore_import_result": imported_result}
+    with pytest.raises(WorkflowDependencyError, match="imported artifact"):
+        execute_workflow(
+            plan,
+            initial_evidence={},
+            imported_evidence=imported_evidence,
+            handlers={"pharmacophore_results_import": lambda _: pytest.fail("handler ran")},
+        )
+    with pytest.raises(WorkflowDependencyError, match="ArtifactReference"):
+        execute_workflow(
+            plan,
+            initial_evidence={"pharmacophore_results_table": object()},
+            imported_evidence=imported_evidence,
+            handlers={"pharmacophore_results_import": lambda _: pytest.fail("handler ran")},
+        )
+
+    source_artifact = ArtifactReference(
+        artifact_id="crossminer-results",
+        kind="pharmacophore_results_table",
+        locator="inputs/results.csv",
+        run_id="run-1",
+    )
+    executed = execute_workflow(
+        plan,
+        initial_evidence={"pharmacophore_results_table": source_artifact},
+        imported_evidence=imported_evidence,
+        handlers={"pharmacophore_results_import": lambda _: pytest.fail("handler ran")},
+    )
+    assert executed["pharmacophore_import_result"] == imported_result
+    assert executed["pharmacophore_results_table"] == source_artifact
+
 
 def test_plan_and_command_results_reject_coordinated_persisted_tampering() -> None:
     plan = build_workflow("roc_ready_table", "figure_artifacts")
@@ -168,6 +226,61 @@ def test_plan_and_command_results_reject_coordinated_persisted_tampering() -> No
     result = BuildWorkflowResult(plan=plan, output_contracts=plan.output_contracts)
     with pytest.raises(ValidationError, match="output_contracts"):
         result.model_copy(update={"output_contracts": ("report_artifact",)})
+
+
+def test_imported_pharmacophore_evidence_executes_roc_report_path_with_provenance() -> None:
+    plan = build_workflow(
+        "pharmacophore_results_table",
+        "report_artifact",
+        imported_nodes=("pharmacophore_results_import",),
+    )
+    imported_result = _pharmacophore_import_result()
+    source_artifact = ArtifactReference(
+        artifact_id="crossminer-results",
+        kind="pharmacophore_results_table",
+        locator="inputs/results.csv",
+        run_id="run-1",
+    )
+
+    def collapse_handler(evidence):
+        imported = PharmacophoreImportResult.model_validate(evidence["pharmacophore_import_result"])
+        return {
+            "roc_ready_table": tuple(collapse_to_parent(imported.observations, AggregationPolicy()))
+        }
+
+    def roc_handler(evidence):
+        ready = evidence["roc_ready_table"]
+        command = RocAnalysisCommand(input_data=ValidationInput.from_parent_results(ready))
+        return {"roc_result": run_roc_analysis_command(command).result}
+
+    report_artifact = ArtifactReference(
+        artifact_id="report",
+        kind="scientific_report",
+        locator="reports/report.html",
+        run_id="run-1",
+    )
+    handlers = {
+        "parent_results_collapse": collapse_handler,
+        "roc_analysis": roc_handler,
+        "report_generation": lambda _: {"report_artifact": report_artifact},
+    }
+    with pytest.raises(WorkflowDependencyError, match="imported artifact"):
+        execute_workflow(
+            plan,
+            initial_evidence={},
+            imported_evidence={"pharmacophore_import_result": imported_result},
+            handlers=handlers,
+        )
+    executed = execute_workflow(
+        plan,
+        initial_evidence={"pharmacophore_results_table": source_artifact},
+        imported_evidence={"pharmacophore_import_result": imported_result},
+        handlers=handlers,
+    )
+
+    assert executed["pharmacophore_results_table"] == source_artifact
+    assert executed["pharmacophore_import_result"] == imported_result
+    assert executed["report_artifact"] == report_artifact
 
 
 def test_scientific_commands_are_typed_thin_executable_wrappers() -> None:

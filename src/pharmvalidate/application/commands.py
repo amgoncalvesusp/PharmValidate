@@ -542,12 +542,7 @@ def _scaffold_recipe_run(
             plan_locator=plan_locator,
         )
         ProjectStore.create(staging_root, manifest)
-        AuditLog(staging_root).append(
-            action_code="recipe.planned",
-            run_id=run_id,
-            summary=f"Planned workflow for dataset '{dataset_name}'.",
-            related_artifact=plan_locator,
-        )
+        _append_recipe_audit(staging_root, run_id, dataset_name, plan_locator)
         _publish_staged_project(staging_root, project_root)
         store = ProjectStore.open(project_root)
     except Exception:
@@ -567,6 +562,20 @@ def _scaffold_recipe_run(
             "recipe": recipe_locator,
             "workflow_plan": plan_locator,
         },
+    )
+
+
+def _append_recipe_audit(
+    staging_root: Path,
+    run_id: str,
+    dataset_name: str,
+    plan_locator: str,
+) -> None:
+    AuditLog(staging_root).append(
+        action_code="recipe.planned",
+        run_id=run_id,
+        summary=f"Planned workflow for dataset '{dataset_name}'.",
+        related_artifact=plan_locator,
     )
 
 
@@ -615,19 +624,7 @@ def _build_manifest(
             inventor=PROJECT_INVENTOR,
             affiliation=PROJECT_AFFILIATION,
         ),
-        settings={
-            "workflow": {
-                "module_ids": list(recipe.module_ids),
-                "start_contract": plan.start,
-                "end_contract": plan.end,
-            },
-            "recipe": {
-                "name": recipe.name,
-                "schema_version": recipe.schema_version,
-                "application_version": recipe.application_version,
-            },
-            "runner": {"mode": "headless_cli"},
-        },
+        settings=_manifest_settings(recipe, plan),
         run_ids=(run_id,),
         artifacts=(
             ArtifactReference(
@@ -650,6 +647,22 @@ def _build_manifest(
             ),
         ),
     )
+
+
+def _manifest_settings(recipe: AnalysisRecipe, plan: WorkflowPlan) -> dict[str, object]:
+    return {
+        "workflow": {
+            "module_ids": list(recipe.module_ids),
+            "start_contract": plan.start,
+            "end_contract": plan.end,
+        },
+        "recipe": {
+            "name": recipe.name,
+            "schema_version": recipe.schema_version,
+            "application_version": recipe.application_version,
+        },
+        "runner": {"mode": "headless_cli"},
+    }
 
 
 def _create_staging_root(output_root: Path, dataset_name: str) -> Path:
@@ -756,45 +769,3 @@ def _conformer_artifact_candidates(
         ),
         ("crossminer-conformers-mol2", "crossminer_conformer_mol2", result.mol2_path),
     )
-
-
-__all__ = [
-    "BatchDatasetResult",
-    "BatchRunCommand",
-    "BatchRunResult",
-    "BuildWorkflowCommand",
-    "BuildWorkflowResult",
-    "ConformerBatchCommand",
-    "ConformerBatchOutcome",
-    "CrossMinerArtifactExposureCommand",
-    "CrossMinerArtifactExposureOutcome",
-    "DecoyAuditCommand",
-    "DecoyAuditOutcome",
-    "FAILURE_RECORD_FILENAME",
-    "MoleculeImportCommand",
-    "MoleculeImportOutcome",
-    "PROJECT_AFFILIATION",
-    "PROJECT_INVENTOR",
-    "ParentCollapseCommand",
-    "ParentCollapseOutcome",
-    "PharmacophoreImportCommand",
-    "PharmacophoreImportOutcome",
-    "RocAnalysisCommand",
-    "RocAnalysisOutcome",
-    "RunRecipeCommand",
-    "RunRecipeResult",
-    "WORKFLOW_PLAN_LOCATOR",
-    "WorkflowModuleCommand",
-    "WorkflowModuleResult",
-    "expose_crossminer_artifacts",
-    "run_batch",
-    "run_build_workflow",
-    "run_conformer_batch_command",
-    "run_decoy_audit_command",
-    "run_molecule_import_command",
-    "run_parent_collapse_command",
-    "run_pharmacophore_import_command",
-    "run_recipe",
-    "run_roc_analysis_command",
-    "run_workflow_module",
-]
