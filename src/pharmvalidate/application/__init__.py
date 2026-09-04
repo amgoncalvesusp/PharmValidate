@@ -1,4 +1,6 @@
 from .commands import (
+    DEFAULT_MAX_DATASETS,
+    DEFAULT_MAX_INPUT_BYTES,
     BatchDatasetResult,
     BatchRunCommand,
     BatchRunResult,
@@ -58,6 +60,8 @@ __all__ = [
     "CrossMinerArtifactExposureCommand",
     "CrossMinerArtifactExposureOutcome",
     "DataContract",
+    "DEFAULT_MAX_DATASETS",
+    "DEFAULT_MAX_INPUT_BYTES",
     "DecoyAuditCommand",
     "DecoyAuditOutcome",
     "MoleculeImportCommand",

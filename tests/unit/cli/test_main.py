@@ -98,3 +98,48 @@ def test_main_returns_exit_one_for_partial_batch_failure(capsys, tmp_path: Path)
     assert payload["ok"] is True
     assert payload["data"]["success_count"] == 1
     assert payload["data"]["failure_count"] == 1
+
+
+def test_main_returns_json_envelope_for_argparse_usage_errors(capsys) -> None:
+    exit_code = main(["run-recipe", "--json"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert exit_code == 2
+    assert captured.err == ""
+    assert payload == {
+        "error": {
+            "code": "cli_usage_error",
+            "message": (
+                "the following arguments are required: --recipe, --input-root, --output-root"
+            ),
+            "type": "CliUsageError",
+        },
+        "ok": False,
+    }
+
+
+def test_main_validates_positive_batch_limits_as_json_usage_errors(capsys) -> None:
+    exit_code = main(
+        [
+            "batch",
+            "--recipe",
+            "recipe.json",
+            "--input-root",
+            "inputs",
+            "--output-root",
+            "results",
+            "--max-datasets",
+            "0",
+            "--max-input-bytes",
+            "100",
+            "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert exit_code == 2
+    assert captured.err == ""
+    assert payload["error"]["code"] == "cli_usage_error"
+    assert "positive integer" in payload["error"]["message"]

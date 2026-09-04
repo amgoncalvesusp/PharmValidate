@@ -4,8 +4,11 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from typing import NoReturn
 
 from pharmvalidate.application import (
+    DEFAULT_MAX_DATASETS,
+    DEFAULT_MAX_INPUT_BYTES,
     BatchRunCommand,
     RunRecipeCommand,
     WorkflowModuleCommand,
@@ -23,9 +26,23 @@ _PLANNING_COMMANDS = {
 }
 
 
+class CliUsageError(ValueError):
+    """Raised when the command line cannot be parsed."""
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise CliUsageError(message)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    json_mode = "--json" in raw_args
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(raw_args)
+    except CliUsageError as exc:
+        return _emit_usage_error(exc, parser=parser, json_mode=json_mode)
     service = WorkflowService()
     try:
         result = _dispatch(args, service)
@@ -35,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pharmvalidate")
+    parser = _ArgumentParser(prog="pharmvalidate")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command_name in _PLANNING_COMMANDS:
         command = subparsers.add_parser(command_name)
@@ -44,14 +61,33 @@ def _build_parser() -> argparse.ArgumentParser:
     run_recipe.add_argument("--recipe", required=True)
     run_recipe.add_argument("--input-root", required=True)
     run_recipe.add_argument("--output-root", required=True)
+    _add_limits(run_recipe)
     run_recipe.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     batch = subparsers.add_parser("batch")
     batch.add_argument("--recipe", required=True)
     batch.add_argument("--input-root", required=True)
     batch.add_argument("--output-root", required=True)
     batch.add_argument("--fail-fast", action="store_true")
+    _add_limits(batch)
     batch.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     return parser
+
+
+def _add_limits(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--max-datasets", type=_positive_integer, default=DEFAULT_MAX_DATASETS)
+    parser.add_argument(
+        "--max-input-bytes", type=_positive_integer, default=DEFAULT_MAX_INPUT_BYTES
+    )
+
+
+def _positive_integer(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
 
 
 def _dispatch(args: argparse.Namespace, service: WorkflowService) -> object:
@@ -66,6 +102,8 @@ def _dispatch(args: argparse.Namespace, service: WorkflowService) -> object:
                 recipe_path=args.recipe,
                 input_root=args.input_root,
                 output_root=args.output_root,
+                max_datasets=args.max_datasets,
+                max_input_bytes=args.max_input_bytes,
             )
         )
     return service.run_batch(
@@ -74,6 +112,8 @@ def _dispatch(args: argparse.Namespace, service: WorkflowService) -> object:
             input_root=args.input_root,
             output_root=args.output_root,
             fail_fast=args.fail_fast,
+            max_datasets=args.max_datasets,
+            max_input_bytes=args.max_input_bytes,
         )
     )
 
@@ -99,6 +139,28 @@ def _emit_error(exc: Exception, *, json_mode: bool) -> int:
     else:
         sys.stderr.write(f"{type(exc).__name__}: {exc}\n")
     return 1
+
+
+def _emit_usage_error(
+    exc: CliUsageError, *, parser: argparse.ArgumentParser, json_mode: bool
+) -> int:
+    if json_mode:
+        sys.stdout.write(
+            _serialize_payload(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "cli_usage_error",
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                    },
+                }
+            )
+        )
+    else:
+        parser.print_usage(sys.stderr)
+        sys.stderr.write(f"pharmvalidate: error: {exc}\n")
+    return 2
 
 
 def _serialize_payload(payload: dict[str, object]) -> str:

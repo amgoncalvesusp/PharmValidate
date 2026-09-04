@@ -39,9 +39,17 @@ def snapshot_regular_source(
     source_path: Path,
     label: str,
     snapshot: Path,
+    *,
+    max_bytes: int | None = None,
 ) -> tuple[str, int, FileIdentity]:
+    _validate_optional_byte_limit(max_bytes)
     descriptor, opened = _open_verified_source(root, source_path, label)
-    digest, size, after = _copy_verified_descriptor(descriptor, snapshot, label)
+    digest, size, after = _copy_verified_descriptor(
+        descriptor,
+        snapshot,
+        label,
+        max_bytes=max_bytes,
+    )
     if _metadata_signature(opened) != _metadata_signature(after):
         raise BundleIoError(f"Bundle source '{label}' changed while being snapshotted.")
     return digest, size, (opened.st_dev, opened.st_ino)
@@ -228,22 +236,51 @@ def _metadata_signature(metadata: os.stat_result) -> tuple[int, int, int, int, i
 
 
 def _copy_verified_descriptor(
-    descriptor: int, snapshot: Path, label: str
+    descriptor: int,
+    snapshot: Path,
+    label: str,
+    *,
+    max_bytes: int | None,
 ) -> tuple[str, int, os.stat_result]:
     digest = sha256()
     size = 0
-    with os.fdopen(descriptor, "rb") as source, snapshot.open("xb") as target:
-        try:
+    snapshot_identity: os.stat_result | None = None
+    try:
+        with os.fdopen(descriptor, "rb") as source, snapshot.open("xb") as target:
+            snapshot_identity = os.fstat(target.fileno())
             for chunk in iter(lambda: source.read(_CHUNK_BYTES), b""):
                 size += len(chunk)
+                if max_bytes is not None and size > max_bytes:
+                    raise BundleIoError(
+                        f"Bundle source '{label}' exceeds the {max_bytes}-byte limit."
+                    )
                 digest.update(chunk)
                 target.write(chunk)
             target.flush()
             os.fsync(target.fileno())
             after = os.fstat(source.fileno())
-        except OSError as exc:
-            raise BundleIoError(f"Failed to snapshot bundle source '{label}': {exc}") from exc
+    except OSError as exc:
+        _remove_owned_snapshot(snapshot, snapshot_identity)
+        raise BundleIoError(f"Failed to snapshot bundle source '{label}': {exc}") from exc
+    except Exception:
+        _remove_owned_snapshot(snapshot, snapshot_identity)
+        raise
     return digest.hexdigest(), size, after
+
+
+def _validate_optional_byte_limit(max_bytes: int | None) -> None:
+    if max_bytes is not None and (isinstance(max_bytes, bool) or max_bytes <= 0):
+        raise ValueError("max_bytes must be a positive integer when provided.")
+
+
+def _remove_owned_snapshot(path: Path, identity: os.stat_result | None) -> None:
+    if identity is None:
+        return
+    try:
+        if os.path.samestat(identity, path.stat(follow_symlinks=False)) and not path.is_symlink():
+            path.unlink()
+    except OSError:
+        pass
 
 
 def publish_directory_no_replace(source: Path, destination: Path) -> None:

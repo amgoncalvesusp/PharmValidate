@@ -75,3 +75,18 @@ def test_cli_json_mode_returns_machine_readable_errors(tmp_path: Path) -> None:
 
     assert payload["ok"] is False
     assert payload["error"]["type"] == "FileNotFoundError"
+
+
+def test_cli_json_mode_owns_argparse_errors_without_stderr() -> None:
+    completed = _run_cli("batch", "--json")
+
+    assert completed.returncode == 2
+    assert completed.stderr == ""
+    assert completed.stdout.count('"ok"') == 1
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is False
+    assert payload["error"] == {
+        "code": "cli_usage_error",
+        "message": "the following arguments are required: --recipe, --input-root, --output-root",
+        "type": "CliUsageError",
+    }

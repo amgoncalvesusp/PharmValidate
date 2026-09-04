@@ -842,6 +842,32 @@ def test_verified_source_identity_distinguishes_missing_optional_source(tmp_path
         bundle_io_module.verified_source_identity(tmp_path, missing, "missing.csv")
 
 
+def test_verified_snapshot_stops_at_byte_limit_and_removes_partial_file(tmp_path: Path) -> None:
+    source = tmp_path / "source.csv"
+    source.write_bytes(b"0123456789")
+    snapshot = tmp_path / "snapshot.csv"
+
+    with pytest.raises(bundle_io_module.BundleIoError, match="byte limit"):
+        bundle_io_module.snapshot_regular_source(
+            tmp_path,
+            source,
+            "source.csv",
+            snapshot,
+            max_bytes=4,
+        )
+
+    assert not snapshot.exists()
+    for invalid in (0, -1, True):
+        with pytest.raises(ValueError, match="positive integer"):
+            bundle_io_module.snapshot_regular_source(
+                tmp_path,
+                source,
+                "source.csv",
+                snapshot,
+                max_bytes=invalid,
+            )
+
+
 def test_publish_rejects_nonsibling_paths(tmp_path: Path) -> None:
     with pytest.raises(bundle_io_module.BundleIoError, match="sibling"):
         bundle_io_module.publish_directory_no_replace(
