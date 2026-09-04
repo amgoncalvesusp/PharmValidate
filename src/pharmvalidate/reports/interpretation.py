@@ -40,6 +40,7 @@ def interpret_validation(
     generated = [
         _combined_ranking_statement(validated),
         *_small_sample_statements(validated),
+        *_imbalance_statements(validated),
         _early_recognition_statement(validated),
         _robustness_statement(validated),
         *_warning_statements(validated),
@@ -54,12 +55,14 @@ def _combined_ranking_statement(input_data: InterpretationInput) -> Interpretati
     interval = input_data.roc_auc_ci
     pr_metric = input_data.pr_metric
     counts = input_data.class_counts
-    limitation_refs = _dataset_limitation_ids(input_data)
+    limitation_refs = _combined_limitation_ids(input_data)
     evidence_refs = (
         auc.evidence_id,
         interval.evidence_id,
         pr_metric.evidence_id,
         counts.evidence_id,
+        *(item.evidence_id for item in input_data.early_recognition_metrics),
+        *(item.evidence_id for item in input_data.robustness_intervals),
         *limitation_refs,
     )
     text = _ranking_text(input_data, has_limitation=bool(limitation_refs))
@@ -67,7 +70,7 @@ def _combined_ranking_statement(input_data: InterpretationInput) -> Interpretati
         text=text,
         severity=(
             InterpretationSeverity.CAUTION
-            if interval.lower <= 0.5 or limitation_refs
+            if _combined_profile_requires_caution(input_data) or limitation_refs
             else InterpretationSeverity.INFORMATION
         ),
         evidence_refs=_deduplicated(evidence_refs),
@@ -93,6 +96,17 @@ def _ranking_text(input_data: InterpretationInput, *, has_limitation: bool) -> s
             f"{values}, evaluated on {population}, remain compatible with chance-level ranking; "
             "these results do not by themselves establish validation."
         )
+    mixed_reasons = _mixed_evidence_reasons(input_data)
+    if mixed_reasons:
+        return (
+            f"{values}, evaluated on {population}, provide mixed evidence: {mixed_reasons}; "
+            "the combined results do not support an unqualified discrimination claim."
+        )
+    if _has_wide_robustness_interval(input_data):
+        return (
+            f"{values}, evaluated on {population}, are suggestive, but the wide robustness "
+            "interval prevents an unqualified separation claim."
+        )
     qualification = (
         ", with interpretation conditional on the stated dataset-quality limitation"
         if has_limitation
@@ -101,6 +115,29 @@ def _ranking_text(input_data: InterpretationInput, *, has_limitation: bool) -> s
     return (
         f"{values}, evaluated on {population}, are consistent with separation in this dataset"
         f"{qualification}; these results do not by themselves establish validation."
+    )
+
+
+def _mixed_evidence_reasons(input_data: InterpretationInput) -> str:
+    reasons: list[str] = []
+    if input_data.pr_metric.value <= input_data.class_counts.active_fraction:
+        reasons.append(f"{input_data.pr_metric.display_label} does not exceed class prevalence")
+    enrichment_factors = tuple(
+        item for item in input_data.early_recognition_metrics if ".ef_" in item.metric_id
+    )
+    if not any(item.value > 1.0 for item in enrichment_factors):
+        reasons.append(
+            "the EF/BEDROC early-recognition panel is not jointly supportive because its "
+            "enrichment factors do not exceed the random-ranking reference of 1"
+        )
+    return "; ".join(reasons)
+
+
+def _combined_profile_requires_caution(input_data: InterpretationInput) -> bool:
+    return bool(
+        input_data.roc_auc_ci.lower <= 0.5
+        or _mixed_evidence_reasons(input_data)
+        or _has_wide_robustness_interval(input_data)
     )
 
 
@@ -120,6 +157,27 @@ def _small_sample_statements(
             ),
             severity=InterpretationSeverity.CAUTION,
             evidence_refs=(auc.evidence_id, input_data.roc_auc_ci.evidence_id, counts.evidence_id),
+            limitation_refs=(counts.evidence_id,),
+        ),
+    )
+
+
+def _imbalance_statements(
+    input_data: InterpretationInput,
+) -> tuple[InterpretationStatement, ...]:
+    counts = input_data.class_counts
+    ratio = counts.decoy_count / counts.active_count
+    if ratio < LARGE_DECOY_TO_ACTIVE_RATIO:
+        return ()
+    return (
+        InterpretationStatement(
+            text=(
+                f"The dataset contains {counts.decoy_count} decoys for {counts.active_count} "
+                f"actives ({_number(ratio)}:1), a substantial class imbalance and "
+                "dataset-quality limitation that qualifies discrimination claims."
+            ),
+            severity=InterpretationSeverity.LIMITATION,
+            evidence_refs=(counts.evidence_id,),
             limitation_refs=(counts.evidence_id,),
         ),
     )
@@ -190,6 +248,20 @@ def _dataset_limitation_ids(input_data: InterpretationInput) -> tuple[str, ...]:
     if counts.decoy_count / counts.active_count >= LARGE_DECOY_TO_ACTIVE_RATIO:
         limitations.append(counts.evidence_id)
     return tuple(sorted(set(limitations)))
+
+
+def _combined_limitation_ids(input_data: InterpretationInput) -> tuple[str, ...]:
+    limitations = list(_dataset_limitation_ids(input_data))
+    limitations.extend(
+        item.evidence_id
+        for item in input_data.robustness_intervals
+        if item.width > WIDE_ROBUSTNESS_INTERVAL
+    )
+    return tuple(sorted(set(limitations)))
+
+
+def _has_wide_robustness_interval(input_data: InterpretationInput) -> bool:
+    return any(item.width > WIDE_ROBUSTNESS_INTERVAL for item in input_data.robustness_intervals)
 
 
 def _validated_input(value: object) -> InterpretationInput:

@@ -26,6 +26,9 @@ def _input(
     decoys: int = 400,
     robustness_lower: float = 0.71,
     robustness_upper: float = 0.94,
+    pr_value: float = 0.52,
+    ef_value: float = 8.0,
+    bedroc_value: float = 0.64,
     warnings: tuple[WarningEvidence, ...] = (),
 ) -> InterpretationInput:
     return InterpretationInput(
@@ -47,20 +50,20 @@ def _input(
             evidence_id="metric.average_precision",
             metric_id="pharmvalidate.metric.average_precision.v1",
             display_label="Average Precision",
-            value=0.52,
+            value=pr_value,
         ),
         early_recognition_metrics=(
             MetricEvidence(
                 evidence_id="metric.ef_1_percent",
                 metric_id="pharmvalidate.metric.ef_1_percent.v1",
                 display_label="EF1%",
-                value=8.0,
+                value=ef_value,
             ),
             MetricEvidence(
                 evidence_id="metric.bedroc",
                 metric_id="pharmvalidate.metric.bedroc.v1",
                 display_label="BEDROC (alpha=20)",
-                value=0.64,
+                value=bedroc_value,
             ),
         ),
         class_counts=ClassCountEvidence(
@@ -142,6 +145,28 @@ def test_auc_is_interpreted_with_ci_pr_and_class_ratio_not_as_a_single_threshold
     assert "validated" not in overview.text.casefold()
 
 
+def test_contradictory_pr_and_early_enrichment_prevent_separation_claim() -> None:
+    overview = interpret_validation(
+        _input(
+            auc=0.90,
+            lower=0.75,
+            upper=0.97,
+            pr_value=0.01,
+            ef_value=0.0,
+            bedroc_value=0.01,
+        )
+    )[0]
+
+    assert "mixed" in overview.text
+    assert "does not exceed class prevalence" in overview.text
+    assert "random-ranking reference of 1" in overview.text
+    assert "consistent with separation" not in overview.text
+    assert "metric.average_precision" in overview.evidence_refs
+    assert "metric.ef_1_percent" in overview.evidence_refs
+    assert "metric.bedroc" in overview.evidence_refs
+    assert "robustness.roc_auc.bootstrap_ci95" in overview.evidence_refs
+
+
 def test_decoy_imbalance_blocks_unqualified_discrimination_claim() -> None:
     warning = WarningEvidence(
         evidence_id="warning.decoy_property_imbalance",
@@ -159,6 +184,17 @@ def test_decoy_imbalance_blocks_unqualified_discrimination_claim() -> None:
         if "separation" in statement.text.casefold():
             assert statement.limitation_refs
             assert "limitation" in statement.text.casefold()
+
+
+def test_class_imbalance_is_named_even_without_external_warning() -> None:
+    statements = interpret_validation(
+        _input(actives=10, decoys=500, auc=0.90, lower=0.75, warnings=())
+    )
+    imbalance = next(item for item in statements if "50:1" in item.text)
+
+    assert "class imbalance" in imbalance.text
+    assert "dataset-quality limitation" in imbalance.text
+    assert imbalance.limitation_refs == ("dataset.class_counts",)
 
 
 def test_early_recognition_and_robustness_are_described_from_supplied_results() -> None:
