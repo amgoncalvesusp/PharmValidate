@@ -4,6 +4,7 @@ import math
 import os
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -68,6 +69,7 @@ _MANIFEST_COLUMNS = (
     "minimizer",
     "seed",
 )
+ProgressCallback = Callable[..., None]
 
 
 def run_conformer_batch(
@@ -76,6 +78,7 @@ def run_conformer_batch(
     output_dir: Path | str,
     checkpoint: Path | str,
     cancellation_token: CancellationToken,
+    progress_callback: ProgressCallback | None = None,
 ) -> ConformerBatchResult:
     record_list = _normalize_records(records)
     _preflight_export_backends(config)
@@ -111,11 +114,25 @@ def run_conformer_batch(
     )
     completed_set = set(checkpoint_state.completed_parent_uuids)
     generated_parent_count = 0
+    _emit_progress(
+        progress_callback,
+        completed_units=len(checkpoint_state.completed_parent_uuids),
+        total_units=len(record_list),
+        message="Conformer batch ready.",
+        current_entity_id=None,
+    )
 
     for parent in record_list:
         if parent.parent_record.uuid in completed_set:
             continue
         if cancellation_token.is_cancelled:
+            _emit_progress(
+                progress_callback,
+                completed_units=len(checkpoint_state.completed_parent_uuids),
+                total_units=len(record_list),
+                message="Conformer batch cancellation requested.",
+                current_entity_id=parent.canonical_parent_id,
+            )
             break
 
         parent_evidence = _write_parent_shard(parent, config, output_root)
@@ -139,6 +156,13 @@ def run_conformer_batch(
         )
         completed_set.add(parent.parent_record.uuid)
         generated_parent_count += 1
+        _emit_progress(
+            progress_callback,
+            completed_units=len(checkpoint_state.completed_parent_uuids),
+            total_units=len(record_list),
+            message="Generated parent conformers.",
+            current_entity_id=parent.canonical_parent_id,
+        )
 
     return ConformerBatchResult(
         output_dir=str(output_root),
@@ -159,6 +183,24 @@ def run_conformer_batch(
             cancellation_token.is_cancelled
             and len(checkpoint_state.completed_parent_uuids) < len(record_list)
         ),
+    )
+
+
+def _emit_progress(
+    callback: ProgressCallback | None,
+    *,
+    completed_units: int,
+    total_units: int | None,
+    message: str,
+    current_entity_id: str | None,
+) -> None:
+    if callback is None:
+        return
+    callback(
+        completed_units=completed_units,
+        total_units=total_units,
+        message=message,
+        current_entity_id=current_entity_id,
     )
 
 

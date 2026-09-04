@@ -3,22 +3,24 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from enum import Enum
+from datetime import UTC, datetime
+from enum import Enum, StrEnum
 from pathlib import PurePath
 from typing import cast
 from uuid import UUID
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 from rdkit import Chem
 from rdkit.Chem.rdchem import Mol
 
 from pharmvalidate.chemistry.conformers import ConformerGenerationConfig
-from pharmvalidate.domain.ids import FrozenDomainModel
+from pharmvalidate.domain.ids import FrozenDomainModel, freeze_json_mapping, thaw_json_value
 from pharmvalidate.domain.molecules import MicrospeciesRecord, MoleculeRecord, StereoisomerRecord
 
 CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION = 2
 CONFORMER_BATCH_SEED_RULE_VERSION = "parent-seed-v1"
 RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_JOB_KIND = re.compile(r"^[a-z][a-z0-9_.-]*$")
 
 
 class ConformerBatchErrorCode(str, Enum):
@@ -423,6 +425,173 @@ class ConformerBatchResult(FrozenDomainModel):
         return self
 
 
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class DispatchMode(StrEnum):
+    AUTO = "auto"
+    THREAD = "thread"
+    PROCESS = "process"
+
+
+class JobProgressEvent(FrozenDomainModel):
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    job_id: str
+    completed_units: int
+    total_units: int | None = None
+    message: str
+    current_entity_id: str | None = None
+
+    @field_validator("timestamp")
+    @classmethod
+    def _require_utc(cls, value: datetime) -> datetime:
+        offset = value.utcoffset()
+        if value.tzinfo is None or offset is None or offset.total_seconds() != 0:
+            raise ValueError("job progress timestamps must be timezone-aware UTC.")
+        return value
+
+    @field_validator("job_id", "message")
+    @classmethod
+    def _validate_required_text(cls, value: str, info) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(f"{info.field_name} must not be empty.")
+        return normalized
+
+    @field_validator("current_entity_id")
+    @classmethod
+    def _validate_optional_entity(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("current_entity_id must not be empty.")
+        return normalized
+
+    @field_validator("completed_units")
+    @classmethod
+    def _validate_completed_units(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("completed_units must be a non-negative integer.")
+        return value
+
+    @field_validator("total_units")
+    @classmethod
+    def _validate_total_units(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("total_units must be a positive integer when provided.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_progress_range(self) -> JobProgressEvent:
+        if self.total_units is not None and self.completed_units > self.total_units:
+            raise ValueError("completed_units must not exceed total_units.")
+        return self
+
+    @field_serializer("timestamp")
+    def _serialize_timestamp(self, value: datetime) -> str:
+        return value.isoformat().replace("+00:00", "Z")
+
+
+class JobSnapshot(FrozenDomainModel):
+    job_id: str
+    job_type: str
+    status: JobStatus
+    dispatch_mode: DispatchMode
+    worker_count: int
+    submitted_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    completed_units: int = 0
+    total_units: int | None = None
+    message: str | None = None
+    current_entity_id: str | None = None
+    progress_events: tuple[JobProgressEvent, ...] = ()
+    result_payload: Mapping[str, object] | None = None
+    error_type: str | None = None
+    error_message: str | None = None
+
+    @field_validator("job_id", "job_type")
+    @classmethod
+    def _validate_job_text(cls, value: str, info) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(f"{info.field_name} must not be empty.")
+        if info.field_name == "job_type" and _JOB_KIND.fullmatch(normalized) is None:
+            raise ValueError("job_type must use a stable lowercase dotted identifier.")
+        return normalized
+
+    @field_validator("worker_count", "completed_units")
+    @classmethod
+    def _validate_nonnegative_ints(cls, value: int, info) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError(f"{info.field_name} must be a non-negative integer.")
+        if info.field_name == "worker_count" and value == 0:
+            raise ValueError("worker_count must be positive.")
+        return value
+
+    @field_validator("total_units")
+    @classmethod
+    def _validate_optional_total(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or value <= 0:
+            raise ValueError("total_units must be a positive integer when provided.")
+        return value
+
+    @field_validator("message", "current_entity_id", "error_type", "error_message")
+    @classmethod
+    def _validate_optional_text(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(f"{info.field_name} must not be empty when provided.")
+        return normalized
+
+    @field_validator("result_payload", mode="before")
+    @classmethod
+    def _freeze_result_payload(cls, value: object) -> Mapping[str, object] | None:
+        if value is None:
+            return None
+        return freeze_json_mapping(value, field_name="result_payload")
+
+    @field_validator("result_payload", mode="after")
+    @classmethod
+    def _refreeze_result_payload(
+        cls,
+        value: Mapping[str, object] | None,
+    ) -> Mapping[str, object] | None:
+        if value is None:
+            return None
+        return freeze_json_mapping(value, field_name="result_payload")
+
+    @model_validator(mode="after")
+    def _validate_snapshot(self) -> JobSnapshot:
+        if self.total_units is not None and self.completed_units > self.total_units:
+            raise ValueError("completed_units must not exceed total_units.")
+        return self
+
+    @field_serializer("submitted_at", "started_at", "finished_at")
+    def _serialize_datetimes(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        return value.isoformat().replace("+00:00", "Z")
+
+    @field_serializer("result_payload")
+    def _serialize_result_payload(self, value: Mapping[str, object] | None) -> object:
+        if value is None:
+            return None
+        return thaw_json_value(value)
+
+
 __all__ = [
     "CONFORMER_BATCH_CHECKPOINT_SCHEMA_VERSION",
     "CONFORMER_BATCH_SEED_RULE_VERSION",
@@ -439,6 +608,10 @@ __all__ = [
     "ConformerBatchShardValidationError",
     "ConformerManifestRow",
     "ConformerVariantInput",
+    "DispatchMode",
+    "JobProgressEvent",
+    "JobSnapshot",
+    "JobStatus",
     "RISKY_FORMULA_PREFIXES",
     "require_safe_identifier",
     "require_safe_relative_locator",
