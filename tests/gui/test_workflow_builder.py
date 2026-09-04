@@ -89,8 +89,11 @@ def test_node_states_and_contract_guidance_are_visible_inline(
     ]
     assert guidance.isVisible()
     assert "Imported / Already available" in guidance.text()
+    assert "pharmacophore_import_result" in guidance.text()
     assert "provenance" in guidance.text()
     assert "observations" in guidance.text()
+    assert "pharmacophore_results_table" in guidance.text()
+    assert "artifact_id" in guidance.text()
     assert "Skip" in skipped_guidance.text()
     assert "not required" in skipped_guidance.text().lower()
     assert not skipped.isEnabled()
@@ -160,6 +163,20 @@ def test_impossible_contract_pair_reverts_selectors_without_stale_state(
     assert message.isVisible()
 
 
+def test_incompatible_combobox_change_is_rejected_instead_of_rewriting_other_contract(
+    builder: WorkflowBuilder,
+) -> None:
+    original = builder.workflow_plan
+    start = _combo(builder, "workflowStartCombo")
+
+    start.setCurrentIndex(start.findData("active_decoy_dataset"))
+
+    assert builder.workflow_plan is original
+    assert start.currentData() == original.start
+    assert _combo(builder, "workflowEndCombo").currentData() == original.end
+    assert "No workflow path" in _label(builder, "workflowValidationMessage").text()
+
+
 def test_reset_discards_imported_overrides_and_restores_initial_mapping(
     builder: WorkflowBuilder,
 ) -> None:
@@ -199,11 +216,13 @@ def test_combobox_changes_rebuild_through_injected_canonical_builder(
 
     start = _combo(widget, "workflowStartCombo")
     end = _combo(widget, "workflowEndCombo")
-    start.setCurrentIndex(start.findData("roc_ready_table"))
-    end.setCurrentIndex(end.findData("figure_artifacts"))
+    start.setCurrentIndex(start.findData("prepared_molecules"))
+    end.setCurrentIndex(end.findData("pharmacophore_export_table"))
 
-    assert calls[-1] == ("roc_ready_table", "figure_artifacts", (), ())
-    assert widget.workflow_plan == build_workflow("roc_ready_table", "figure_artifacts")
+    assert calls[-1] == ("prepared_molecules", "pharmacophore_export_table", (), ())
+    assert widget.workflow_plan == build_workflow(
+        "prepared_molecules", "pharmacophore_export_table"
+    )
     widget.close()
     widget.deleteLater()
 

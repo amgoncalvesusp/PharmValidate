@@ -244,49 +244,16 @@ class WorkflowBuilder(QWidget):
     def _on_start_changed(self) -> None:
         start = str(self._start_combo.currentData())
         end = str(self._end_combo.currentData())
-        if self._try_contract_change(start, end):
-            return
-        self._choose_compatible(start=start, choices=self._end_combo)
+        self._attempt_plan(start, end, skipped=(), imported=())
 
     def _on_end_changed(self) -> None:
         start = str(self._start_combo.currentData())
         end = str(self._end_combo.currentData())
-        if self._try_contract_change(start, end):
-            return
-        self._choose_compatible(end=end, choices=self._start_combo)
+        self._attempt_plan(start, end, skipped=(), imported=())
 
     def _on_state_changed(self, node_id: str, _index: int = -1) -> None:
         row = self._find_row(node_id)
         self.set_node_state(node_id, str(row.state.currentData()))
-
-    def _try_contract_change(self, start: str, end: str) -> bool:
-        try:
-            plan = self._build_plan(start, end)
-        except (TypeError, ValueError):
-            return False
-        self._accept(plan)
-        return True
-
-    def _choose_compatible(
-        self,
-        *,
-        start: str | None = None,
-        end: str | None = None,
-        choices: QComboBox,
-    ) -> None:
-        last_error: Exception = ValueError("No compatible workflow contract was found.")
-        for index in range(choices.count()):
-            candidate = str(choices.itemData(index))
-            candidate_start = start or candidate
-            candidate_end = end or candidate
-            try:
-                plan = self._build_plan(candidate_start, candidate_end)
-            except (TypeError, ValueError) as error:
-                last_error = error
-                continue
-            self._accept(plan)
-            return
-        self._reject(last_error)
 
     def _attempt_plan(
         self,
@@ -418,22 +385,32 @@ def _node_explanation(node: object, active: bool) -> str:
         return "Skip — Not required for the selected Start and End contracts."
     contracts = tuple(getattr(node, "produced_contracts"))
     if state == "imported":
-        fields = _required_fields(contracts)
-        return "Imported / Already available — Expected output fields: " + fields
+        artifacts = tuple(getattr(node, "required_import_artifacts"))
+        sources = tuple(
+            contract
+            for contract in tuple(getattr(node, "required_contracts"))
+            if str(getattr(contract, "contract_id")) in artifacts
+        )
+        return (
+            "Imported / Already available — Imported outputs: "
+            + _contract_details(contracts)
+            + ". Required source artifacts: "
+            + _contract_details(sources)
+            + "."
+        )
     requirements = tuple(getattr(node, "required_contracts"))
-    fields = _required_fields(requirements)
+    fields = _contract_details(requirements)
     missing = tuple(getattr(node, "missing_contract_fields"))
     suffix = f" Unmet fields: {', '.join(missing)}." if missing else ""
     return f"Run — Required input fields: {fields}.{suffix}"
 
 
-def _required_fields(contracts: tuple[object, ...]) -> str:
-    fields = tuple(
-        str(field)
+def _contract_details(contracts: tuple[object, ...]) -> str:
+    details = tuple(
+        f"{getattr(contract, 'contract_id')} ({', '.join(getattr(contract, 'required_fields'))})"
         for contract in contracts
-        for field in tuple(getattr(contract, "required_fields"))
     )
-    return ", ".join(fields) if fields else "none"
+    return "; ".join(details) if details else "none"
 
 
 __all__ = ["WorkflowBuilder", "WorkflowPlanBuilder"]
