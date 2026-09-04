@@ -96,10 +96,12 @@ def _open_posix_source(
             if current != root_descriptor:
                 os.close(current)
             current = next_descriptor
+        before = _stat_posix_leaf(parts[-1], current, label)
         descriptor = os.open(parts[-1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current)
         try:
             metadata = os.fstat(descriptor)
             _require_regular_metadata(metadata, label, require_attributes=False)
+            _require_same_file(before, metadata, label)
             return descriptor, metadata
         except Exception:
             os.close(descriptor)
@@ -112,8 +114,18 @@ def _open_posix_source(
 
 def _posix_descriptor_traversal_supported() -> bool:
     return (
-        hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
+        hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in os.supports_dir_fd
+        and os.stat in os.supports_dir_fd
+        and os.stat in os.supports_follow_symlinks
     )
+
+
+def _stat_posix_leaf(component: str, directory: int, label: str) -> os.stat_result:
+    metadata = os.stat(component, dir_fd=directory, follow_symlinks=False)
+    _require_regular_metadata(metadata, label, require_attributes=False)
+    return metadata
 
 
 def _open_windows_source(
@@ -199,7 +211,9 @@ def _require_not_reparse(metadata: os.stat_result, label: str, *, require_attrib
 
 
 def _require_same_file(before: os.stat_result, after: os.stat_result, label: str) -> None:
-    if not os.path.samestat(before, after):
+    if not os.path.samestat(before, after) or _metadata_signature(before) != _metadata_signature(
+        after
+    ):
         raise BundleIoError(f"Bundle source '{label}' changed during verified traversal.")
 
 

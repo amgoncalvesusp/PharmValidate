@@ -874,3 +874,77 @@ def test_owned_temp_creation_cleans_up_if_identity_capture_fails(
         bundle_io_module.create_owned_temp_directory(tmp_path, ".identity-failure-")
 
     assert not tuple(tmp_path.glob(".identity-failure-*"))
+
+
+def test_posix_descriptor_open_rejects_leaf_swap(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "root"
+    artifacts = root / "artifacts"
+    artifacts.mkdir(parents=True)
+    source = artifacts / "input.csv"
+    replacement = artifacts / "replacement.csv"
+    source.write_text("original", encoding="utf-8")
+    replacement.write_text("replacement", encoding="utf-8")
+    metadata = {
+        10: root.stat(follow_symlinks=False),
+        11: artifacts.stat(follow_symlinks=False),
+        12: replacement.stat(follow_symlinks=False),
+    }
+    closed: list[int] = []
+
+    def _fake_open(path, _flags, *, dir_fd=None):
+        if Path(path) == root:
+            return 10
+        if path == "artifacts" and dir_fd == 10:
+            return 11
+        if path == "input.csv" and dir_fd == 11:
+            return 12
+        raise AssertionError(f"unexpected descriptor open: {path!r}, {dir_fd!r}")
+
+    monkeypatch.setattr(bundle_io_module, "_posix_descriptor_traversal_supported", lambda: True)
+    monkeypatch.setattr(
+        bundle_io_module,
+        "_stat_posix_leaf",
+        lambda *_args: source.stat(follow_symlinks=False),
+        raising=False,
+    )
+    monkeypatch.setattr(bundle_io_module.os, "open", _fake_open)
+    monkeypatch.setattr(bundle_io_module.os, "fstat", metadata.__getitem__)
+    monkeypatch.setattr(bundle_io_module.os, "close", closed.append)
+
+    with pytest.raises(bundle_io_module.BundleIoError, match="changed during verified traversal"):
+        bundle_io_module._open_posix_source(root, ("artifacts", "input.csv"), "input.csv")
+
+    assert 12 in closed
+
+
+@pytest.mark.parametrize(
+    ("platform", "helper_name"),
+    [("linux", "_publish_linux"), ("darwin", "_publish_macos")],
+)
+def test_posix_publish_dispatch_selects_supported_native_helper(
+    tmp_path: Path, monkeypatch, platform: str, helper_name: str
+) -> None:
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    calls: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(bundle_io_module.os, "name", "posix")
+    monkeypatch.setattr(bundle_io_module.sys, "platform", platform)
+    monkeypatch.setattr(
+        bundle_io_module,
+        helper_name,
+        lambda source_path, destination_path: calls.append((source_path, destination_path)),
+    )
+
+    bundle_io_module.publish_directory_no_replace(source, destination)
+
+    assert calls == [(source, destination)]
+
+
+def test_unknown_posix_publish_platform_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    monkeypatch.setattr(bundle_io_module.os, "name", "posix")
+    monkeypatch.setattr(bundle_io_module.sys, "platform", "unsupported-posix")
+
+    with pytest.raises(bundle_io_module.BundleIoError, match="unsupported"):
+        bundle_io_module.publish_directory_no_replace(source, destination)
