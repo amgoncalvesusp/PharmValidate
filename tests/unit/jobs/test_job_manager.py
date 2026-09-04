@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from pharmvalidate.jobs import manager as manager_module
 from pharmvalidate.jobs.cancellation import CancellationToken
 from pharmvalidate.jobs.manager import (
     DispatchMode,
@@ -478,6 +479,36 @@ def test_process_runtime_creation_failure_shuts_down_manager(
         assert shutdown_calls == [True]
     finally:
         manager.shutdown()
+
+
+def test_remote_runner_wrapper_emits_validated_payload_and_sentinel() -> None:
+    queued_payloads: list[object] = []
+
+    class _Event:
+        def is_set(self) -> bool:
+            return False
+
+    class _Queue:
+        def put(self, payload: object) -> None:
+            queued_payloads.append(payload)
+
+    def _runner(cancellation_token, emit_progress, value: int) -> dict[str, int]:
+        assert cancellation_token.is_cancelled is False
+        emit_progress(completed_units=1, total_units=1, message="Done")
+        return {"value": value}
+
+    result = manager_module._run_process_job(
+        _runner,
+        _Event(),
+        _Queue(),
+        "job-001",
+        (7,),
+        {},
+    )
+
+    assert result == {"value": 7}
+    assert queued_payloads[-1] == {"_sentinel": True}
+    assert manager_module.JobProgressEvent.model_validate(queued_payloads[0]).job_id == "job-001"
 
 
 def test_conformer_batch_job_adapter_forwards_manager_protocol(
