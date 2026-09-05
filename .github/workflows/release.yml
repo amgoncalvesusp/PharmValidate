@@ -1,4 +1,5 @@
 name: Native release candidate evidence
+# Manual candidate verification only; this workflow never publishes a release.
 
 "on":
   workflow_dispatch:

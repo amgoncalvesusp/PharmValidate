@@ -1,8 +1,29 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import build_native as builder
+
+
+def test_quality_ci_installs_linux_qt_runtime_before_tests():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[2] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["quality"]["steps"]
+    prerequisites = [
+        index
+        for index, step in enumerate(steps)
+        if step.get("if") == "runner.os == 'Linux'"
+        and "libegl1" in step.get("run", "")
+        and "libopengl0" in step.get("run", "")
+    ]
+    assert prerequisites, "Linux GUI imports require system EGL/OpenGL libraries"
+    assert prerequisites[0] < next(
+        i for i, step in enumerate(steps) if step.get("name") == "Pytest"
+    )
 
 
 @pytest.mark.parametrize(
