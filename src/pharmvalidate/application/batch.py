@@ -1,4 +1,4 @@
-"""Private headless recipe and batch execution scaffolding."""
+"""Headless recipe execution with isolated, atomically published projects."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import pharmvalidate.projects.bundle_io as bundle_io
 from pharmvalidate.projects import (
     AnalysisRecipe,
     ArtifactReference,
-    AuditLog,
     ProjectManifest,
     ProjectMetadata,
     ProjectStore,
@@ -137,7 +136,7 @@ def _completed_dataset(result: RunRecipeResult) -> BatchDatasetResult:
         dataset_id=result.dataset_id,
         input_path=result.input_path,
         status="completed",
-        message="workflow planned and project scaffolded",
+        message="requested workflow steps executed and scientific artifacts saved",
         project_root=result.project_root,
         run_id=result.run_id,
     )
@@ -155,7 +154,10 @@ def _require_unique_portable_ids(inputs: tuple[_DiscoveredInput, ...]) -> None:
 
 
 def _load_recipe_plan(recipe_path: str) -> tuple[AnalysisRecipe, WorkflowPlan]:
+    from .batch_execution import validate_recipe_execution
+
     recipe = load_recipe(Path(recipe_path).resolve(strict=True))
+    validate_recipe_execution(recipe)
     return recipe, build_workflow_for_modules(recipe.module_ids)
 
 
@@ -268,16 +270,26 @@ def _populate_and_publish(
     max_input_bytes: int,
     staging_identity: tuple[int, int],
 ) -> RunRecipeResult:
-    run_id = f"cli-run-{uuid4()}"
+    from .batch_execution import execute_recipe_steps
+
     input_locator = _copy_input(discovered, staging_root, max_input_bytes)
     recipe_locator = _write_recipe_copy(recipe, staging_root)
     plan_locator = _write_workflow_plan(plan, staging_root)
     dataset_name = _dataset_name(discovered.path)
-    manifest = _build_manifest(
-        recipe, plan, dataset_name, run_id, input_locator, recipe_locator, plan_locator
-    )
+    manifest = _build_manifest(recipe, plan, dataset_name)
     ProjectStore.create(staging_root, manifest)
-    _append_recipe_audit(staging_root, run_id, dataset_name, plan_locator)
+    run_id, executed_locators = execute_recipe_steps(
+        recipe, staging_root, input_locator, max_input_bytes
+    )
+    staged_store = ProjectStore.open(staging_root)
+    input_references = _manifest_artifacts(run_id, input_locator, recipe_locator, plan_locator)
+    staged_store.save(
+        staged_store.manifest.model_copy(
+            update={
+                "artifacts": (*input_references, *staged_store.manifest.artifacts),
+            }
+        )
+    )
     _require_owned_identity(staging_root, staging_identity, "Project staging")
     bundle_io.publish_directory_no_replace(staging_root, project_root)
     _require_owned_identity(project_root, staging_identity, "Published project")
@@ -296,6 +308,7 @@ def _populate_and_publish(
         input_locator,
         recipe_locator,
         plan_locator,
+        executed_locators,
     )
 
 
@@ -310,6 +323,7 @@ def _recipe_result(
     input_locator: str,
     recipe_locator: str,
     plan_locator: str,
+    executed_locators: dict[str, str],
 ) -> RunRecipeResult:
     return RunRecipeResult(
         recipe_name=recipe.name,
@@ -325,6 +339,7 @@ def _recipe_result(
             "input": input_locator,
             "recipe": recipe_locator,
             "workflow_plan": plan_locator,
+            **executed_locators,
         },
     )
 
@@ -388,10 +403,6 @@ def _build_manifest(
     recipe: AnalysisRecipe,
     plan: WorkflowPlan,
     dataset_name: str,
-    run_id: str,
-    input_locator: str,
-    recipe_locator: str,
-    plan_locator: str,
 ) -> ProjectManifest:
     return ProjectManifest(
         metadata=ProjectMetadata(
@@ -400,8 +411,8 @@ def _build_manifest(
             affiliation=PROJECT_AFFILIATION,
         ),
         settings=_manifest_settings(recipe, plan),
-        run_ids=(run_id,),
-        artifacts=_manifest_artifacts(run_id, input_locator, recipe_locator, plan_locator),
+        run_ids=(),
+        artifacts=(),
     )
 
 
@@ -441,17 +452,6 @@ def _manifest_settings(recipe: AnalysisRecipe, plan: WorkflowPlan) -> dict[str, 
         },
         "runner": {"mode": "headless_cli"},
     }
-
-
-def _append_recipe_audit(
-    staging_root: Path, run_id: str, dataset_name: str, plan_locator: str
-) -> None:
-    AuditLog(staging_root).append(
-        action_code="recipe.planned",
-        run_id=run_id,
-        summary=f"Planned workflow for dataset '{dataset_name}'.",
-        related_artifact=plan_locator,
-    )
 
 
 def _write_failure_record(

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PharmValidate
+Comment=Pharmacophore validation and reproducible scientific reports
+Exec=PharmValidate
+Icon=pharmvalidate
+Categories=Science;Chemistry;
+Terminal=false

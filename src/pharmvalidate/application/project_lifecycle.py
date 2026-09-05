@@ -162,6 +162,7 @@ class ProjectLifecycleService:
     def save_project(self, command: SaveProjectStateCommand) -> ProjectSession:
         store, active = self._require_active()
         _require_same_project(command, active)
+        self._require_current_disk_state(active)
         try:
             saved = store.save(command.manifest)
         except Exception as exc:
@@ -194,6 +195,7 @@ class ProjectLifecycleService:
 
     def duplicate_analysis(self, source_run_id: str) -> ProjectSession:
         store, active = self._require_active()
+        self._require_current_disk_state(active)
         manifest = active.manifest
         if source_run_id not in manifest.run_ids:
             raise ProjectLifecycleError(f"Unknown run ID '{source_run_id}'.")
@@ -227,6 +229,17 @@ class ProjectLifecycleService:
         self._store = store
         self._session = ProjectSession(store.root, store.manifest)
         return self._session
+
+    def _require_current_disk_state(self, active: ProjectSession) -> None:
+        if ProjectStore.open(active.root).manifest != active.manifest:
+            raise ProjectLifecycleError(
+                "Project changed on disk. Reopen it before saving older project state."
+            )
+
+    def shutdown(self) -> None:
+        shutdown = getattr(self._job_resumer, "shutdown", None)
+        if shutdown is not None:
+            shutdown()
 
     def _require_active(self) -> tuple[ProjectStore, ProjectSession]:
         if self._store is None or self._session is None:
@@ -289,18 +302,22 @@ class ProjectCheckpointJobResumer:
         self._jobs = None
 
     def resume(self, project_root: Path, run_id: str) -> str:
-        descriptor = _resume_descriptor(ProjectStore.open(project_root).manifest, run_id)
-        from pharmvalidate.application.commands import ConformerBatchCommand
+        from pharmvalidate.application.job_persistence import load_conformer_command
         from pharmvalidate.application.services import ConformerJobService
 
         try:
-            command = ConformerBatchCommand.model_validate(descriptor)
+            manifest = ProjectStore.open(project_root).manifest
+            command = load_conformer_command(project_root, manifest, run_id)
         except Exception as exc:
             raise ProjectLifecycleError("Persisted resume descriptor is invalid.") from exc
         _validate_resume_command(command, project_root, run_id)
         if self._jobs is None:
             self._jobs = ConformerJobService()
         return self._jobs.resume(command)
+
+    def shutdown(self) -> None:
+        if self._jobs is not None:
+            self._jobs.shutdown(wait=False)
 
 
 def _require_same_project(command: SaveProjectStateCommand, active: ProjectSession) -> None:
@@ -354,9 +371,7 @@ def _configuration_for_run(
     if source_run_id in configurations:
         return _scientific_configuration(configurations[source_run_id])
     canonical = {
-        key: value
-        for key, value in settings.items()
-        if key not in {"run_configurations", "selected_run_id"}
+        key: value for key, value in settings.items() if key in {"workflow", "recipe", "runner"}
     }
     return _scientific_configuration(canonical)
 

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id": "rigid_aromatic", "smiles": "c1ccccc1", "status": "supported", "heavy_atoms": 6, "heavy_bonds": 6, "formal_charge": 0, "aromatic_atoms": 6, "rings": 1, "cip_labels": [], "minimizer": "mmff94s"},
+    {"id": "flexible_chain", "smiles": "CCCCCC", "status": "supported", "heavy_atoms": 6, "heavy_bonds": 5, "formal_charge": 0, "aromatic_atoms": 0, "rings": 0, "cip_labels": [], "minimizer": "mmff94s"},
+    {"id": "aliphatic_ring", "smiles": "C1CCCCC1", "status": "supported", "heavy_atoms": 6, "heavy_bonds": 6, "formal_charge": 0, "aromatic_atoms": 0, "rings": 1, "cip_labels": [], "minimizer": "mmff94s"},
+    {"id": "charged_ammonium", "smiles": "[N+](C)(C)(C)C", "status": "supported", "heavy_atoms": 5, "heavy_bonds": 4, "formal_charge": 1, "aromatic_atoms": 0, "rings": 0, "cip_labels": [], "minimizer": "mmff94s"},
+    {"id": "single_chiral_lactic_acid", "smiles": "C[C@H](O)C(=O)O", "status": "supported", "heavy_atoms": 6, "heavy_bonds": 5, "formal_charge": 0, "aromatic_atoms": 0, "rings": 0, "cip_labels": ["S"], "minimizer": "mmff94s"},
+    {"id": "multiple_chiral_diol", "smiles": "C[C@H](O)[C@@H](O)C", "status": "supported", "heavy_atoms": 6, "heavy_bonds": 5, "formal_charge": 0, "aromatic_atoms": 0, "rings": 0, "cip_labels": ["S", "S"], "minimizer": "mmff94s"},
+    {"id": "mmff_unsupported_uff_fallback", "smiles": "B(F)(F)F", "status": "supported", "heavy_atoms": 4, "heavy_bonds": 3, "formal_charge": 0, "aromatic_atoms": 0, "rings": 0, "cip_labels": [], "minimizer": "uff"},
+    {"id": "salt_multifragment", "smiles": "C[NH3+].[Cl-]", "status": "unsupported", "error_code": "MULTIFRAGMENT_NOT_ALLOWED"},
+    {"id": "forcefield_unsupported", "smiles": "[He]", "status": "unsupported", "error_code": "FORCE_FIELD_UNAVAILABLE"},
+    {"id": "invalid_valence", "smiles": "C(C)(C)(C)(C)C", "status": "invalid", "error_code": "INVALID_MOLECULE"},
+    {"id": "invalid_ring_closure", "smiles": "C1CC", "status": "invalid", "error_code": "INVALID_MOLECULE"}
+  ]
+}

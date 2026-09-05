@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping
 from enum import Enum
 from pathlib import Path
@@ -232,10 +233,11 @@ def _iter_structure_blocks(
     file_text: str,
 ) -> Iterator[str]:
     if source_format is SourceFormat.SDF:
-        for block in file_text.split("$$$$"):
-            normalized = block.strip("\r\n")
-            if normalized.strip():
-                yield f"{normalized}\n"
+        # The blank title is one of the molfile's three positional header lines.
+        # Consume the separator's own newline, preserving every record header.
+        for block in re.split(r"(?m)^\$\$\$\$\r?(?:\n|$)", file_text):
+            if block.strip():
+                yield block
         return
 
     yield file_text

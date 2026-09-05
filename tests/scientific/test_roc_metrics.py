@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from sklearn.metrics import roc_auc_score, roc_curve
@@ -117,6 +117,8 @@ def test_perfect_and_reverse_rankings_have_auc_one_and_zero() -> None:
     assert any(warning.code is WarningCode.SCORE_DIRECTION_SUSPECT for warning in reverse.warnings)
 
 
+# This is a numerical invariant, not a 200 ms performance gate under coverage.
+@settings(deadline=None)
 @given(
     active_scores=st.lists(
         st.floats(min_value=1.0, max_value=100.0, allow_nan=False, allow_infinity=False),

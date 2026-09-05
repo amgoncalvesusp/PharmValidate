@@ -7,7 +7,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Protocol
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -41,6 +41,7 @@ class ProjectLifecycleProtocol(Protocol):
 
 class ProjectManagerModule(QWidget):
     project_changed = Signal(object)
+    run_selection_changed = Signal(str)
     operation_failed = Signal(str)
     job_resumed = Signal(str)
     create_destination_requested = Signal()
@@ -68,6 +69,7 @@ class ProjectManagerModule(QWidget):
         self._timer.timeout.connect(self.flush_autosave)
         self._status = _label("projectStatusMessage", "Project status", self)
         self._history = _history_table(self)
+        self._history.itemSelectionChanged.connect(self._selection_changed)
         self._build_ui()
         self._render_session(None if application_service is None else application_service.session)
 
@@ -201,6 +203,9 @@ class ProjectManagerModule(QWidget):
             return False
         self._timer.stop()
         self._pending = None
+        shutdown = getattr(self._application, "shutdown", None)
+        if shutdown is not None:
+            shutdown()
         self._closed = True
         return True
 
@@ -232,11 +237,30 @@ class ProjectManagerModule(QWidget):
 
     def _render_session(self, session: Any | None) -> None:
         run_ids = () if session is None else tuple(session.manifest.run_ids)
-        self._history.setRowCount(len(run_ids))
-        for row, run_id in enumerate(run_ids):
-            self._history.setItem(row, 0, QTableWidgetItem(str(run_id)))
+        with QSignalBlocker(self._history):
+            self._history.setRowCount(len(run_ids))
+            for row, run_id in enumerate(run_ids):
+                self._history.setItem(row, 0, QTableWidgetItem(str(run_id)))
+            if run_ids and session is not None:
+                configured = session.manifest.settings.get("selected_run_id")
+                self.select_run(configured if configured in run_ids else run_ids[-1])
         if session is not None:
             self.project_changed.emit(session)
+
+    def select_run(self, run_id: str) -> None:
+        """Synchronize presented evidence without recursively restoring it."""
+        with QSignalBlocker(self._history):
+            for row in range(self._history.rowCount()):
+                item = self._history.item(row, 0)
+                if item is not None and item.text() == run_id:
+                    self._history.selectRow(row)
+                    return
+        raise ValueError("The requested run is not in the project history.")
+
+    def _selection_changed(self) -> None:
+        selected = self._selected_run_id()
+        if selected is not None:
+            self.run_selection_changed.emit(selected)
 
     def _selected_run_id(self) -> str | None:
         row = self._history.currentRow()

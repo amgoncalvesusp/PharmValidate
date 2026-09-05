@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from openpyxl import Workbook
 
 import pharmvalidate.application.batch as batch_module
 from pharmvalidate.application.batch import portable_dataset_id
@@ -32,12 +33,23 @@ from pharmvalidate.application.workflows import (
 )
 from pharmvalidate.projects import AnalysisRecipe, ProjectStore, load_recipe, save_recipe
 
+_VALID_SOURCE = (
+    "Molecule_ID,Microspecies_ID,Stereoisomer_ID,Conformer_ID,Class,Fit,Result_State\n"
+    "A1,A1-m,A1-s,A1-c,active,4,valid_score\n"
+    "A2,A2-m,A2-s,A2-c,active,2,valid_score\n"
+    "D1,D1-m,D1-s,D1-c,decoy,3,valid_score\n"
+    "D2,D2-m,D2-s,D2-c,decoy,1,valid_score\n"
+)
+
 
 def _write_recipe(path: Path) -> Path:
     recipe = AnalysisRecipe(
         name="ROC validation recipe",
         module_ids=("datasets.import", "validation.roc"),
-        config={"scoring": {"direction": "higher_is_better"}},
+        config={
+            "import": {"adapter": "crossminer", "score_field": "Fit"},
+            "validation": {"bootstrap_replicates": 20},
+        },
     )
     save_recipe(path, recipe)
     assert load_recipe(path) == recipe
@@ -75,7 +87,7 @@ def test_run_recipe_requires_exactly_one_supported_input_file(tmp_path: Path) ->
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_root = tmp_path / "inputs"
     input_root.mkdir()
-    (input_root / "first.csv").write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    (input_root / "first.csv").write_text(_VALID_SOURCE, encoding="utf-8")
     (input_root / "second.csv").write_text("Molecule_ID,Fit\nmol-2,2.0\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="exactly one supported input file"):
@@ -88,10 +100,10 @@ def test_run_recipe_requires_exactly_one_supported_input_file(tmp_path: Path) ->
         )
 
 
-def test_run_recipe_scaffolds_project_store_and_artifacts(tmp_path: Path) -> None:
+def test_run_recipe_executes_and_saves_project_store_and_artifacts(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_path = tmp_path / "screen.csv"
-    input_path.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    input_path.write_text(_VALID_SOURCE, encoding="utf-8")
 
     result = run_recipe(
         RunRecipeCommand(
@@ -121,7 +133,7 @@ def test_run_batch_records_failure_records_and_respects_fail_fast(tmp_path: Path
     input_root = tmp_path / "datasets"
     input_root.mkdir()
     (input_root / "00-bad.txt").write_text("bad", encoding="utf-8")
-    (input_root / "10-good.csv").write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    (input_root / "10-good.csv").write_text(_VALID_SOURCE, encoding="utf-8")
 
     tolerant = run_batch(
         BatchRunCommand(
@@ -156,7 +168,7 @@ def test_run_batch_records_failure_records_and_respects_fail_fast(tmp_path: Path
 def test_workflow_service_exposes_module_recipe_and_batch_operations(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_path = tmp_path / "screen.csv"
-    input_path.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    input_path.write_text(_VALID_SOURCE, encoding="utf-8")
     service = WorkflowService()
 
     plan = service.build_plan(BuildWorkflowCommand(start="roc_ready_table", end="roc_result"))
@@ -231,7 +243,7 @@ def test_failure_record_sanitizes_bounded_untrusted_messages(monkeypatch, tmp_pa
 def test_run_recipe_refuses_to_overwrite_existing_dataset_directory(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_path = tmp_path / "screen.csv"
-    input_path.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    input_path.write_text(_VALID_SOURCE, encoding="utf-8")
     dataset_id = portable_dataset_id(input_path)
     existing_root = tmp_path / "results" / dataset_id
     existing_root.mkdir(parents=True)
@@ -277,8 +289,14 @@ def test_batch_isolates_duplicate_stems_and_uses_fixed_input_locators(tmp_path: 
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_root = tmp_path / "datasets"
     input_root.mkdir()
-    (input_root / "same.csv").write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
-    (input_root / "same.xlsx").write_bytes(b"bounded placeholder")
+    (input_root / "same.csv").write_text(_VALID_SOURCE, encoding="utf-8")
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    for line in _VALID_SOURCE.splitlines():
+        sheet.append(line.split(","))
+    workbook.save(input_root / "same.xlsx")
+    workbook.close()
 
     result = run_batch(
         BatchRunCommand(
@@ -302,7 +320,7 @@ def test_batch_isolates_duplicate_stems_and_uses_fixed_input_locators(tmp_path: 
 def test_batch_failure_never_writes_inside_existing_successful_project(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_path = tmp_path / "screen.csv"
-    input_path.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    input_path.write_text(_VALID_SOURCE, encoding="utf-8")
     output_root = tmp_path / "results"
     first = run_batch(
         BatchRunCommand(
@@ -381,7 +399,7 @@ def test_run_recipe_rejects_symlink_input_root(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     real_root = tmp_path / "real"
     real_root.mkdir()
-    (real_root / "screen.csv").write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    (real_root / "screen.csv").write_text(_VALID_SOURCE, encoding="utf-8")
     link_root = tmp_path / "linked"
     try:
         link_root.symlink_to(real_root, target_is_directory=True)
@@ -401,7 +419,7 @@ def test_run_recipe_rejects_symlink_input_root(tmp_path: Path) -> None:
 def test_batch_rejects_symlink_member(tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     outside = tmp_path / "outside.csv"
-    outside.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    outside.write_text(_VALID_SOURCE, encoding="utf-8")
     input_root = tmp_path / "datasets"
     input_root.mkdir()
     linked = input_root / "linked.csv"

@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use PharmValidate, cite this software and cite the methodological references relevant to your analysis separately."
+type: software
+title: PharmValidate
+version: 0.1.0
+license: MIT
+authors:
+  - given-names: Adriano Marques
+    family-names: Gonçalves
+    affiliation: UNIARA
+abstract: "Software for reproducible pharmacophore-validation workflows, scientific metrics, and project-bound reporting."
+keywords:
+  - pharmacophore validation
+  - cheminformatics
+  - reproducible research

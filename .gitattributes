@@ -1,0 +1,4 @@
+# Preserve third-party legal evidence verbatim, including original whitespace.
+/THIRD_PARTY_LICENSES.txt -text -whitespace
+/src/pharmvalidate/resources/compliance/THIRD_PARTY_LICENSES.txt -text -whitespace
+/scripts/licenses/* -text -whitespace

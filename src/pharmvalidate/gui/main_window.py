@@ -52,12 +52,25 @@ class MainWindow(QMainWindow):
 
         self.workspace = Workspace(service=service, parent=self)
         self.setCentralWidget(self.workspace)
+        from .validation_flow import ValidationFlow
+
         self.project_manager = ProjectManagerModule(self, application_service=project_service)
         self.report_exporter = ReportExportModule(
             self,
             application_service=report_service,
             context_provider=self.project_manager.active_context,
+            session_provider=lambda: self.project_manager.session,
+            evidence_source=lambda session, run_id: self.validation_flow.report_evidence(
+                session, run_id
+            ),
         )
+        self.validation_flow = ValidationFlow(self)
+        from .chemistry_flow import ChemistryFlow
+
+        self.chemistry_flow = ChemistryFlow(self)
+        from .dataset_flow import DatasetFlow
+
+        self.dataset_flow = DatasetFlow(self)
         self._dialog_provider = dialog_provider or _QtLifecycleDialogs(self)
         self._build_lifecycle_docks()
         self._actions = self._create_actions()
@@ -90,7 +103,10 @@ class MainWindow(QMainWindow):
             self.set_status("Close cancelled: pending project changes could not be saved.")
             event.ignore()
             return
+        self.chemistry_flow.shutdown()
+        self.dataset_flow.shutdown()
         self.workspace.shutdown()
+        self.validation_flow.shutdown()
         super().closeEvent(event)
 
     def _create_actions(self) -> dict[str, QAction]:
@@ -184,6 +200,9 @@ class MainWindow(QMainWindow):
         tools_menu = self.menuBar().addMenu("&Tools")
         tools_menu.setObjectName("toolsMenu")
         tools_menu.addAction(self._actions["tool"])
+        planner = _action("Workflow &planner", "workflowPlannerAction", "", self)
+        planner.triggered.connect(self._open_workflow_planner)
+        tools_menu.addAction(planner)
 
         report_menu = self.menuBar().addMenu("&Report")
         report_menu.setObjectName("reportMenu")
@@ -198,6 +217,9 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("&Help")
         help_menu.setObjectName("helpMenu")
         help_menu.addAction(self._actions["help"])
+        from .licenses import install_compliance_actions
+
+        install_compliance_actions(help_menu, self)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Navigation", self)
@@ -237,10 +259,13 @@ class MainWindow(QMainWindow):
         self.workspace.navigation_requested.connect(self.navigation_requested.emit)
         self.workspace.navigation_requested.connect(self._project_navigation_requested)
         self.workspace.tool_launch_requested.connect(self.tool_launch_requested.emit)
+        self.workspace.tool_launch_requested.connect(self._open_tool)
         self.workspace.status_changed.connect(self.set_status)
         self.workspace.application_error.connect(self.set_status)
         self.project_manager.operation_failed.connect(self.set_status)
         self.report_exporter.operation_failed.connect(self.set_status)
+        self.project_manager.project_changed.connect(self.validation_flow.project_changed)
+        self.project_manager.run_selection_changed.connect(self.validation_flow.select_run)
         self.project_manager.create_destination_requested.connect(self._create_from_dialog)
         self.project_manager.open_destination_requested.connect(self._open_from_dialog)
         self.project_manager.portable_copy_destination_requested.connect(self._portable_from_dialog)
@@ -252,6 +277,37 @@ class MainWindow(QMainWindow):
             self.project_manager.create_destination_requested.emit()
         elif destination == "open_project":
             self.project_manager.open_destination_requested.emit()
+        elif destination == "import_results":
+            self.workspace.open_tool_page("result_import")
+            self.validation_flow.attach(self.workspace.tool_widget("result_import"))
+        elif destination == "help":
+            from .support_dialogs import open_help
+
+            open_help(self)
+
+    def _open_workflow_planner(self) -> None:
+        from .support_dialogs import open_workflow_builder
+
+        open_workflow_builder(self)
+
+    def _open_tool(self, intent: object) -> None:
+        tool_id = getattr(intent, "tool_id", "")
+        if tool_id == "report_generator":
+            dock = self.findChild(QDockWidget, "reportExportDock")
+            if dock is not None:
+                dock.show()
+                dock.raise_()
+            return
+        try:
+            self.workspace.open_tool_page(tool_id)
+            if tool_id == "result_import":
+                self.validation_flow.attach(self.workspace.tool_widget(tool_id))
+            elif tool_id in ("molecular_conversion", "conformers"):
+                self.chemistry_flow.attach(tool_id, self.workspace.tool_widget(tool_id))
+            elif tool_id in ("dataset", "active_selection", "decoy_audit"):
+                self.dataset_flow.attach(self.workspace.tool_widget(tool_id), tool_id)
+        except Exception as error:
+            self.set_status(f"Could not open tool: {error}")
 
     def _create_from_dialog(self) -> None:
         request = self._dialog_provider.create_project()
@@ -263,7 +319,9 @@ class MainWindow(QMainWindow):
     def _open_from_dialog(self) -> None:
         root = self._dialog_provider.open_project()
         if root is not None:
-            self.project_manager.open_project(root)
+            session = self.project_manager.open_project(root)
+            if session is not None:
+                self.validation_flow.restore(session)
 
     def _portable_from_dialog(self) -> None:
         destination = self._dialog_provider.portable_copy()

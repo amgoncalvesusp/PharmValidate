@@ -242,6 +242,9 @@ class ConformerJobService:
         self._manager = manager or JobManager(max_workers=max_workers)
 
     def submit(self, command: ConformerBatchCommand) -> str:
+        from .job_persistence import persist_conformer_command
+
+        persist_conformer_command(command)
         return self._manager.submit(
             "conformer.batch",
             run_conformer_job_command,

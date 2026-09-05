@@ -1,0 +1,849 @@
+{
+  "schema_version": "1",
+  "recorded_at_utc": "2026-09-05 00:03:09 UTC",
+  "status": "all_five_workloads_completed",
+  "measurement_context": "Informational shared Windows development machine; some processes overlapped. Traced and RSS-only modes must not be compared as equivalent timings.",
+  "measurements": [
+    {
+      "scenario": "conformers_10x500",
+      "preparation_seconds": 1.1553270000003977,
+      "throughput_units_per_second": 0.273377592290765,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 36.57944279999356,
+      "rss_initial_bytes": 127021056,
+      "rss_peak_sampled_bytes": 195874816,
+      "rss_growth_bytes": 68853760,
+      "python_peak_traced_bytes": 20584647,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling plus tracemalloc(1)",
+      "units": 10,
+      "unit_label": "molecules",
+      "requested_max_conformers_per_parent": 500,
+      "requested_total_conformers": 5000,
+      "retained_conformers": 5000,
+      "output_bytes": 15208347,
+      "progress": [
+        {
+          "parents": 0,
+          "seconds": 0.0637667999981204,
+          "rss_bytes": 132792320
+        },
+        {
+          "parents": 1,
+          "seconds": 0.9530132000072626,
+          "rss_bytes": 149209088
+        },
+        {
+          "parents": 2,
+          "seconds": 2.5379469000035897,
+          "rss_bytes": 150130688
+        },
+        {
+          "parents": 3,
+          "seconds": 4.9838168999995105,
+          "rss_bytes": 159248384
+        },
+        {
+          "parents": 4,
+          "seconds": 7.8679554000118515,
+          "rss_bytes": 164044800
+        },
+        {
+          "parents": 5,
+          "seconds": 11.31332200000179,
+          "rss_bytes": 170930176
+        },
+        {
+          "parents": 6,
+          "seconds": 15.285207000008086,
+          "rss_bytes": 175620096
+        },
+        {
+          "parents": 7,
+          "seconds": 19.814153800005442,
+          "rss_bytes": 179937280
+        },
+        {
+          "parents": 8,
+          "seconds": 24.81371260000742,
+          "rss_bytes": 186675200
+        },
+        {
+          "parents": 9,
+          "seconds": 30.343348599999445,
+          "rss_bytes": 188100608
+        },
+        {
+          "parents": 10,
+          "seconds": 36.565703800006304,
+          "rss_bytes": 191397888
+        }
+      ],
+      "config": {
+        "conformer_config": {
+          "max_conformers": 500,
+          "master_seed": 137,
+          "prune_rms_threshold": null,
+          "minimization": "none",
+          "energy_window_kcal": null,
+          "num_threads": 1,
+          "allow_multifragment": false,
+          "retain_unminimized_if_force_field_fails": false
+        },
+        "write_manifest_xlsx": false,
+        "write_mol2": false
+      },
+      "smiles_corpus": [
+        "CCO",
+        "CCN",
+        "CCC",
+        "CCCl",
+        "CC(=O)O"
+      ],
+      "result_retains_coordinate_objects": false,
+      "writer": "run_conformer_batch: shards, checkpoint, ensemble SDF, Parquet manifest"
+    },
+    {
+      "scenario": "conformers_100x500",
+      "preparation_seconds": 1.3547344999969937,
+      "throughput_units_per_second": 0.11929208448677414,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 838.2785868000065,
+      "rss_initial_bytes": 124649472,
+      "rss_peak_sampled_bytes": 432431104,
+      "rss_growth_bytes": 307781632,
+      "python_peak_traced_bytes": null,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling only",
+      "units": 100,
+      "unit_label": "molecules",
+      "requested_max_conformers_per_parent": 500,
+      "requested_total_conformers": 50000,
+      "retained_conformers": 50000,
+      "output_bytes": 151877852,
+      "progress": [
+        {
+          "parents": 0,
+          "seconds": 0.04524549999041483,
+          "rss_bytes": 130158592
+        },
+        {
+          "parents": 1,
+          "seconds": 0.5028686000005109,
+          "rss_bytes": 142241792
+        },
+        {
+          "parents": 2,
+          "seconds": 1.045782599991071,
+          "rss_bytes": 145158144
+        },
+        {
+          "parents": 3,
+          "seconds": 1.9859786999877542,
+          "rss_bytes": 149340160
+        },
+        {
+          "parents": 4,
+          "seconds": 3.0059050999989267,
+          "rss_bytes": 153567232
+        },
+        {
+          "parents": 5,
+          "seconds": 4.279739099991275,
+          "rss_bytes": 158162944
+        },
+        {
+          "parents": 6,
+          "seconds": 5.64484039999661,
+          "rss_bytes": 163897344
+        },
+        {
+          "parents": 7,
+          "seconds": 7.3163850999990245,
+          "rss_bytes": 167256064
+        },
+        {
+          "parents": 8,
+          "seconds": 9.052292099993792,
+          "rss_bytes": 169578496
+        },
+        {
+          "parents": 9,
+          "seconds": 10.868253699998604,
+          "rss_bytes": 172408832
+        },
+        {
+          "parents": 10,
+          "seconds": 12.954928999999538,
+          "rss_bytes": 174768128
+        },
+        {
+          "parents": 11,
+          "seconds": 15.117196699997294,
+          "rss_bytes": 177541120
+        },
+        {
+          "parents": 12,
+          "seconds": 17.468889499999932,
+          "rss_bytes": 178880512
+        },
+        {
+          "parents": 13,
+          "seconds": 20.434725899991463,
+          "rss_bytes": 179122176
+        },
+        {
+          "parents": 14,
+          "seconds": 23.430128199994215,
+          "rss_bytes": 182378496
+        },
+        {
+          "parents": 15,
+          "seconds": 26.949571999997715,
+          "rss_bytes": 184885248
+        },
+        {
+          "parents": 16,
+          "seconds": 30.6516632999992,
+          "rss_bytes": 187568128
+        },
+        {
+          "parents": 17,
+          "seconds": 34.348028699998395,
+          "rss_bytes": 192802816
+        },
+        {
+          "parents": 18,
+          "seconds": 38.475638699994306,
+          "rss_bytes": 194002944
+        },
+        {
+          "parents": 19,
+          "seconds": 42.59037150000222,
+          "rss_bytes": 197410816
+        },
+        {
+          "parents": 20,
+          "seconds": 47.30422069999622,
+          "rss_bytes": 198414336
+        },
+        {
+          "parents": 21,
+          "seconds": 52.606866499991156,
+          "rss_bytes": 202993664
+        },
+        {
+          "parents": 22,
+          "seconds": 56.9160053999949,
+          "rss_bytes": 204292096
+        },
+        {
+          "parents": 23,
+          "seconds": 61.232898000002024,
+          "rss_bytes": 206004224
+        },
+        {
+          "parents": 24,
+          "seconds": 65.80319449999661,
+          "rss_bytes": 206385152
+        },
+        {
+          "parents": 25,
+          "seconds": 71.14735579999979,
+          "rss_bytes": 209432576
+        },
+        {
+          "parents": 26,
+          "seconds": 80.79351569998835,
+          "rss_bytes": 213307392
+        },
+        {
+          "parents": 27,
+          "seconds": 90.33136169999489,
+          "rss_bytes": 211726336
+        },
+        {
+          "parents": 28,
+          "seconds": 95.52121079999779,
+          "rss_bytes": 213315584
+        },
+        {
+          "parents": 29,
+          "seconds": 100.36699389999558,
+          "rss_bytes": 213102592
+        },
+        {
+          "parents": 30,
+          "seconds": 105.35073299999931,
+          "rss_bytes": 215121920
+        },
+        {
+          "parents": 31,
+          "seconds": 112.06149199999345,
+          "rss_bytes": 220160000
+        },
+        {
+          "parents": 32,
+          "seconds": 116.88043540000217,
+          "rss_bytes": 222855168
+        },
+        {
+          "parents": 33,
+          "seconds": 121.41795740000089,
+          "rss_bytes": 224432128
+        },
+        {
+          "parents": 34,
+          "seconds": 126.8938996999932,
+          "rss_bytes": 224215040
+        },
+        {
+          "parents": 35,
+          "seconds": 133.7230980000022,
+          "rss_bytes": 225013760
+        },
+        {
+          "parents": 36,
+          "seconds": 139.10596349999832,
+          "rss_bytes": 227966976
+        },
+        {
+          "parents": 37,
+          "seconds": 144.32373609999195,
+          "rss_bytes": 231579648
+        },
+        {
+          "parents": 38,
+          "seconds": 149.9751541000005,
+          "rss_bytes": 230776832
+        },
+        {
+          "parents": 39,
+          "seconds": 155.45394219999434,
+          "rss_bytes": 234377216
+        },
+        {
+          "parents": 40,
+          "seconds": 161.6977188000019,
+          "rss_bytes": 239943680
+        },
+        {
+          "parents": 41,
+          "seconds": 168.09054949998972,
+          "rss_bytes": 243605504
+        },
+        {
+          "parents": 42,
+          "seconds": 176.00976109999465,
+          "rss_bytes": 246517760
+        },
+        {
+          "parents": 43,
+          "seconds": 183.27396130000125,
+          "rss_bytes": 248311808
+        },
+        {
+          "parents": 44,
+          "seconds": 190.97548619999725,
+          "rss_bytes": 255885312
+        },
+        {
+          "parents": 45,
+          "seconds": 198.90997379999317,
+          "rss_bytes": 257605632
+        },
+        {
+          "parents": 46,
+          "seconds": 206.3942293,
+          "rss_bytes": 272117760
+        },
+        {
+          "parents": 47,
+          "seconds": 215.3358140999917,
+          "rss_bytes": 275492864
+        },
+        {
+          "parents": 48,
+          "seconds": 224.35548220000055,
+          "rss_bytes": 277635072
+        },
+        {
+          "parents": 49,
+          "seconds": 233.81934609999007,
+          "rss_bytes": 278528000
+        },
+        {
+          "parents": 50,
+          "seconds": 242.78289259999292,
+          "rss_bytes": 282890240
+        },
+        {
+          "parents": 51,
+          "seconds": 252.2595977000019,
+          "rss_bytes": 284446720
+        },
+        {
+          "parents": 52,
+          "seconds": 261.7675509999972,
+          "rss_bytes": 285286400
+        },
+        {
+          "parents": 53,
+          "seconds": 270.42368279999937,
+          "rss_bytes": 285405184
+        },
+        {
+          "parents": 54,
+          "seconds": 279.33146419998957,
+          "rss_bytes": 287449088
+        },
+        {
+          "parents": 55,
+          "seconds": 288.649840500002,
+          "rss_bytes": 291598336
+        },
+        {
+          "parents": 56,
+          "seconds": 297.78043679999246,
+          "rss_bytes": 278589440
+        },
+        {
+          "parents": 57,
+          "seconds": 307.0793496999977,
+          "rss_bytes": 282095616
+        },
+        {
+          "parents": 58,
+          "seconds": 316.954267299996,
+          "rss_bytes": 283152384
+        },
+        {
+          "parents": 59,
+          "seconds": 327.4507844999898,
+          "rss_bytes": 283590656
+        },
+        {
+          "parents": 60,
+          "seconds": 338.3950549000001,
+          "rss_bytes": 287690752
+        },
+        {
+          "parents": 61,
+          "seconds": 347.7055057999969,
+          "rss_bytes": 288288768
+        },
+        {
+          "parents": 62,
+          "seconds": 355.8633104999899,
+          "rss_bytes": 290631680
+        },
+        {
+          "parents": 63,
+          "seconds": 365.5969061999931,
+          "rss_bytes": 291438592
+        },
+        {
+          "parents": 64,
+          "seconds": 375.82386459999543,
+          "rss_bytes": 293249024
+        },
+        {
+          "parents": 65,
+          "seconds": 388.0681232999923,
+          "rss_bytes": 300769280
+        },
+        {
+          "parents": 66,
+          "seconds": 399.78437919999124,
+          "rss_bytes": 306089984
+        },
+        {
+          "parents": 67,
+          "seconds": 410.97287040000083,
+          "rss_bytes": 312823808
+        },
+        {
+          "parents": 68,
+          "seconds": 421.93452339999203,
+          "rss_bytes": 313081856
+        },
+        {
+          "parents": 69,
+          "seconds": 433.8196373999963,
+          "rss_bytes": 315027456
+        },
+        {
+          "parents": 70,
+          "seconds": 445.8718991999922,
+          "rss_bytes": 329154560
+        },
+        {
+          "parents": 71,
+          "seconds": 457.5713715999882,
+          "rss_bytes": 331202560
+        },
+        {
+          "parents": 72,
+          "seconds": 469.4754944000015,
+          "rss_bytes": 325951488
+        },
+        {
+          "parents": 73,
+          "seconds": 479.94169149998925,
+          "rss_bytes": 336883712
+        },
+        {
+          "parents": 74,
+          "seconds": 488.932061399988,
+          "rss_bytes": 332234752
+        },
+        {
+          "parents": 75,
+          "seconds": 497.8874278000003,
+          "rss_bytes": 334184448
+        },
+        {
+          "parents": 76,
+          "seconds": 507.4287875000009,
+          "rss_bytes": 343289856
+        },
+        {
+          "parents": 77,
+          "seconds": 518.3507953999942,
+          "rss_bytes": 344068096
+        },
+        {
+          "parents": 78,
+          "seconds": 531.0749489000009,
+          "rss_bytes": 338780160
+        },
+        {
+          "parents": 79,
+          "seconds": 548.2114661999949,
+          "rss_bytes": 342654976
+        },
+        {
+          "parents": 80,
+          "seconds": 559.9462906999979,
+          "rss_bytes": 351318016
+        },
+        {
+          "parents": 81,
+          "seconds": 570.586582399992,
+          "rss_bytes": 362958848
+        },
+        {
+          "parents": 82,
+          "seconds": 582.1132794000005,
+          "rss_bytes": 358744064
+        },
+        {
+          "parents": 83,
+          "seconds": 594.8841419999953,
+          "rss_bytes": 359321600
+        },
+        {
+          "parents": 84,
+          "seconds": 605.4115359999996,
+          "rss_bytes": 360480768
+        },
+        {
+          "parents": 85,
+          "seconds": 616.3347155999945,
+          "rss_bytes": 361160704
+        },
+        {
+          "parents": 86,
+          "seconds": 627.5384808999952,
+          "rss_bytes": 362225664
+        },
+        {
+          "parents": 87,
+          "seconds": 640.0229323999956,
+          "rss_bytes": 364347392
+        },
+        {
+          "parents": 88,
+          "seconds": 653.9130348999897,
+          "rss_bytes": 364617728
+        },
+        {
+          "parents": 89,
+          "seconds": 668.558298399992,
+          "rss_bytes": 365207552
+        },
+        {
+          "parents": 90,
+          "seconds": 683.5754742999998,
+          "rss_bytes": 365563904
+        },
+        {
+          "parents": 91,
+          "seconds": 699.7659445999889,
+          "rss_bytes": 368406528
+        },
+        {
+          "parents": 92,
+          "seconds": 715.1824513999891,
+          "rss_bytes": 370647040
+        },
+        {
+          "parents": 93,
+          "seconds": 730.500375699994,
+          "rss_bytes": 370376704
+        },
+        {
+          "parents": 94,
+          "seconds": 745.441316299999,
+          "rss_bytes": 373051392
+        },
+        {
+          "parents": 95,
+          "seconds": 762.5125522999879,
+          "rss_bytes": 377266176
+        },
+        {
+          "parents": 96,
+          "seconds": 777.5751420000015,
+          "rss_bytes": 378703872
+        },
+        {
+          "parents": 97,
+          "seconds": 794.3005011999921,
+          "rss_bytes": 381480960
+        },
+        {
+          "parents": 98,
+          "seconds": 811.0769330999901,
+          "rss_bytes": 383569920
+        },
+        {
+          "parents": 99,
+          "seconds": 823.8940325000003,
+          "rss_bytes": 395251712
+        },
+        {
+          "parents": 100,
+          "seconds": 838.1896712999878,
+          "rss_bytes": 394911744
+        }
+      ],
+      "config": {
+        "conformer_config": {
+          "max_conformers": 500,
+          "master_seed": 137,
+          "prune_rms_threshold": null,
+          "minimization": "none",
+          "energy_window_kcal": null,
+          "num_threads": 1,
+          "allow_multifragment": false,
+          "retain_unminimized_if_force_field_fails": false
+        },
+        "write_manifest_xlsx": false,
+        "write_mol2": false
+      },
+      "smiles_corpus": [
+        "CCO",
+        "CCN",
+        "CCC",
+        "CCCl",
+        "CC(=O)O"
+      ],
+      "result_retains_coordinate_objects": false,
+      "writer": "run_conformer_batch: shards, checkpoint, ensemble SDF, Parquet manifest"
+    },
+    {
+      "scenario": "audit_1000",
+      "preparation_seconds": 1.3154877999913879,
+      "throughput_units_per_second": 8765.248244343536,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 0.11408690000826027,
+      "rss_initial_bytes": 127049728,
+      "rss_peak_sampled_bytes": 129785856,
+      "rss_growth_bytes": 2736128,
+      "python_peak_traced_bytes": 2761090,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling plus tracemalloc(1)",
+      "units": 1000,
+      "unit_label": "molecules",
+      "issues": 1010,
+      "active_count": 50,
+      "decoy_count": 950,
+      "config": {
+        "distinct_structures": 5,
+        "duplicate_structure_audit": true
+      }
+    },
+    {
+      "scenario": "ranking_10000",
+      "preparation_seconds": 26.835294399992563,
+      "throughput_units_per_second": 159.65807702860437,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 62.63384969999606,
+      "rss_initial_bytes": 279683072,
+      "rss_peak_sampled_bytes": 971169792,
+      "rss_growth_bytes": 691486720,
+      "python_peak_traced_bytes": null,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling only",
+      "units": 10000,
+      "unit_label": "parent scores",
+      "roc_auc": 0.504399800000001,
+      "ap": 0.4997291662186336,
+      "roc_points": 10001,
+      "pr_points": 10001,
+      "config": {
+        "seed": 137,
+        "actives": 5000,
+        "decoys": 5000,
+        "direction": "higher_is_better"
+      }
+    },
+    {
+      "scenario": "bootstrap_2000",
+      "preparation_seconds": 0.6245363000052748,
+      "throughput_units_per_second": 67.29504808583006,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 29.719868799991673,
+      "rss_initial_bytes": 47173632,
+      "rss_peak_sampled_bytes": 57864192,
+      "rss_growth_bytes": 10690560,
+      "python_peak_traced_bytes": 8186839,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling plus tracemalloc(1)",
+      "units": 2000,
+      "unit_label": "replicates",
+      "config": {
+        "samples": 200,
+        "actives": 100,
+        "decoys": 100,
+        "seed": 137,
+        "confidence": 0.95,
+        "metrics": [
+          "roc_auc",
+          "average_precision",
+          "ef_1_percent",
+          "ef_5_percent",
+          "bedroc"
+        ]
+      },
+      "valid_replicates": {
+        "roc_auc": 2000,
+        "average_precision": 2000,
+        "ef_1_percent": 2000,
+        "ef_5_percent": 2000,
+        "bedroc": 2000
+      }
+    }
+  ],
+  "supplemental_measurements": [
+    {
+      "scenario": "ranking_10000",
+      "preparation_seconds": 28.147100100002717,
+      "throughput_units_per_second": 49.73586992881537,
+      "environment": {
+        "platform": "Windows-11-10.0.26200-SP0",
+        "python": "3.12.12",
+        "processor": "AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD",
+        "logical_cpus": 16,
+        "versions": {
+          "rdkit": "2025.9.6",
+          "numpy": "2.5.2",
+          "pydantic": "2.13.5",
+          "pandas": "2.3.3",
+          "pyarrow": "17.0.0"
+        }
+      },
+      "elapsed_seconds": 201.06213109999953,
+      "rss_initial_bytes": 279265280,
+      "rss_peak_sampled_bytes": 1372409856,
+      "rss_growth_bytes": 1093144576,
+      "python_peak_traced_bytes": 745345981,
+      "rss_sample_interval_ms": 50,
+      "measurement_overhead": "RSS sampling plus tracemalloc(1)",
+      "units": 10000,
+      "unit_label": "parent scores",
+      "roc_auc": 0.504399800000001,
+      "ap": 0.4997291662186336,
+      "roc_points": 10001,
+      "pr_points": 10001,
+      "config": {
+        "seed": 137,
+        "actives": 5000,
+        "decoys": 5000,
+        "direction": "higher_is_better"
+      }
+    }
+  ],
+  "interrupted_trials": [
+    {
+      "scenario": "conformers_100x500",
+      "mode": "RSS sampling plus tracemalloc(1)",
+      "status": "stopped_on_requested_mode_change",
+      "completed_parents_in_checkpoint": 36,
+      "temporary_directory_basename": "pharmvalidate-benchmark-8ytsa0d0",
+      "artifacts_preserved": true,
+      "excluded_from_completed_results": true
+    }
+  ]
+}

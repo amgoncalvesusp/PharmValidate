@@ -1,0 +1,453 @@
+{
+  "schema_version": "1",
+  "provenance": {
+    "command": "python tests/scientific/golden/generate_oracles.py",
+    "generator_version": "1",
+    "seed": 137,
+    "versions": {
+      "python": "3.12.12",
+      "numpy": "2.5.2",
+      "scikit-learn": "1.9.0",
+      "rdkit": "2025.09.6"
+    },
+    "sources": [
+      {
+        "metrics": "ROC-AUC, AP, PR-AUC",
+        "url": "https://scikit-learn.org/stable/api/sklearn.metrics.html",
+        "method": "roc_auc_score; average_precision_score; auc(precision_recall_curve)"
+      },
+      {
+        "metrics": "BEDROC",
+        "url": "https://www.rdkit.org/docs/source/rdkit.ML.Scoring.Scoring.html",
+        "method": "CalcBEDROC with alpha=20 and declared rank ordering"
+      },
+      {
+        "metrics": "CI95 and paired p-values",
+        "url": "https://doi.org/10.2307/2531595",
+        "method": "Independent pairwise indicator matrix; NumPy unbiased covariance; normal CI; Holm adjustment"
+      },
+      {
+        "metrics": "EF, GH, YA, classification, mixed no-hit PR",
+        "url": "https://docs.python.org/3/library/fractions.html",
+        "method": "Exact rational count audit v1; formulas and conventions documented in validation-oracles.md"
+      }
+    ],
+    "absolute_tolerance": 1e-12,
+    "no_self_oracle": true
+  },
+  "scenarios": [
+    {
+      "id": "perfect",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005"],
+      "labels": [1, 1, 1, 0, 0, 0],
+      "models": {
+        "model": {
+          "scores": [6, 5, 4, 3, 2, 1],
+          "expected": {
+            "roc_auc": 1,
+            "ci95": [1, 1, 0],
+            "ap": 1,
+            "pr_auc": 1,
+            "ef": [2, 2, 2, 2],
+            "bedroc": 1.0000000000000002,
+            "classification": {
+              "tp": 3,
+              "tn": 2,
+              "fp": 1,
+              "fn": 0,
+              "sensitivity": 1,
+              "specificity": 0.6666666666666666,
+              "precision": 0.75,
+              "negative_predictive_value": 1,
+              "accuracy": 0.8333333333333334,
+              "balanced_accuracy": 0.8333333333333333,
+              "f1": 0.8571428571428571,
+              "matthews_correlation_coefficient": 0.7071067811865476,
+              "false_positive_rate": 0.3333333333333333,
+              "false_negative_rate": 0,
+              "youden_j": 0.6666666666666665
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [6, 3, 2, 2],
+            "ya": 1,
+            "gh": 0.9166666666666666,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 3
+    },
+    {
+      "id": "reverse",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005"],
+      "labels": [1, 1, 1, 0, 0, 0],
+      "models": {
+        "model": {
+          "scores": [1, 2, 3, 4, 5, 6],
+          "expected": {
+            "roc_auc": 0,
+            "ci95": [0, 0, 0],
+            "ap": 0.38333333333333336,
+            "pr_auc": 0.30000000000000004,
+            "ef": [0, 0, 0, 0],
+            "bedroc": -2.7107515559002003e-20,
+            "classification": {
+              "tp": 1,
+              "tn": 0,
+              "fp": 3,
+              "fn": 2,
+              "sensitivity": 0.3333333333333333,
+              "specificity": 0,
+              "precision": 0.25,
+              "negative_predictive_value": 0,
+              "accuracy": 0.16666666666666666,
+              "balanced_accuracy": 0.16666666666666666,
+              "f1": 0.2857142857142857,
+              "matthews_correlation_coefficient": -0.7071067811865476,
+              "false_positive_rate": 1,
+              "false_negative_rate": 0.6666666666666666,
+              "youden_j": -0.6666666666666667
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [6, 3, 2, 0],
+            "ya": 0,
+            "gh": 0,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 3
+    },
+    {
+      "id": "deterministic_random",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005", "P-006", "P-007", "P-008", "P-009", "P-010", "P-011", "P-012", "P-013", "P-014", "P-015", "P-016", "P-017", "P-018", "P-019"],
+      "labels": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "models": {
+        "model": {
+          "scores": [3, 6, 14, 11, 7, 4, 8, 19, 1, 16, 9, 13, 17, 18, 5, 15, 2, 10, 20, 12],
+          "expected": {
+            "roc_auc": 0.33999999999999997,
+            "ci95": [0.08629588752935186, 0.5937041124706481, 0.016755555555555555],
+            "ap": 0.44790131437190256,
+            "pr_auc": 0.39619862013631363,
+            "ef": [0, 0, 0, 1],
+            "bedroc": 0.24574958471941932,
+            "classification": {
+              "tp": 4,
+              "tn": 3,
+              "fp": 7,
+              "fn": 6,
+              "sensitivity": 0.4,
+              "specificity": 0.3,
+              "precision": 0.36363636363636365,
+              "negative_predictive_value": 0.3333333333333333,
+              "accuracy": 0.35,
+              "balanced_accuracy": 0.35,
+              "f1": 0.38095238095238093,
+              "matthews_correlation_coefficient": -0.30151134457776363,
+              "false_positive_rate": 0.7,
+              "false_negative_rate": 0.6,
+              "youden_j": -0.30000000000000004
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [20, 10, 5, 2],
+            "ya": 0.4,
+            "gh": 0.245,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 10,
+      "random_seed": 137
+    },
+    {
+      "id": "tied_scores_no_hits",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005", "P-006", "P-007"],
+      "labels": [1, 0, 1, 0, 1, 0, 1, 0],
+      "models": {
+        "model": {
+          "scores": [8, 8, 4, 4, null, null, null, null],
+          "expected": {
+            "roc_auc": null,
+            "ci95": null,
+            "ap": 0.5,
+            "pr_auc": 0.5833333333333334,
+            "ef": [2, 2, 2, 2],
+            "bedroc": 0.9655970785638707,
+            "classification": {
+              "tp": 2,
+              "tn": 1,
+              "fp": 2,
+              "fn": 1,
+              "sensitivity": 0.6666666666666666,
+              "specificity": 0.3333333333333333,
+              "precision": 0.5,
+              "negative_predictive_value": 0.5,
+              "accuracy": 0.5,
+              "balanced_accuracy": 0.5,
+              "f1": 0.5714285714285714,
+              "matthews_correlation_coefficient": 0,
+              "false_positive_rate": 0.6666666666666666,
+              "false_negative_rate": 0.3333333333333333,
+              "youden_j": 0
+            },
+            "unavailable_reason": "ROC and DeLong CI require continuous scores; no-hit observations remain unscored.",
+            "hit_list_counts": [6, 3, 2, 1],
+            "ya": 0.5,
+            "gh": 0.3055555555555556,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 4,
+      "states": ["valid_score", "valid_score", "valid_score", "valid_score", "no_hit", "no_hit", "missing_failed", "missing_failed"],
+      "excluded_ids": ["P-006", "P-007"]
+    },
+    {
+      "id": "strong_imbalance",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005", "P-006", "P-007", "P-008", "P-009", "P-010", "P-011", "P-012", "P-013", "P-014", "P-015", "P-016", "P-017", "P-018", "P-019", "P-020", "P-021", "P-022", "P-023", "P-024", "P-025", "P-026", "P-027", "P-028", "P-029", "P-030", "P-031", "P-032", "P-033", "P-034", "P-035", "P-036", "P-037", "P-038", "P-039", "P-040", "P-041", "P-042", "P-043", "P-044", "P-045", "P-046", "P-047", "P-048", "P-049", "P-050", "P-051", "P-052", "P-053", "P-054", "P-055", "P-056", "P-057", "P-058", "P-059", "P-060", "P-061", "P-062", "P-063", "P-064", "P-065", "P-066", "P-067", "P-068", "P-069", "P-070", "P-071", "P-072", "P-073", "P-074", "P-075", "P-076", "P-077", "P-078", "P-079", "P-080", "P-081", "P-082", "P-083", "P-084", "P-085", "P-086", "P-087", "P-088", "P-089", "P-090", "P-091", "P-092", "P-093", "P-094", "P-095", "P-096", "P-097", "P-098", "P-099", "P-100", "P-101", "P-102", "P-103", "P-104", "P-105", "P-106", "P-107", "P-108", "P-109", "P-110", "P-111", "P-112", "P-113", "P-114", "P-115", "P-116", "P-117", "P-118", "P-119", "P-120", "P-121", "P-122", "P-123", "P-124", "P-125", "P-126", "P-127", "P-128", "P-129", "P-130", "P-131", "P-132", "P-133", "P-134", "P-135", "P-136", "P-137", "P-138", "P-139", "P-140", "P-141", "P-142", "P-143", "P-144", "P-145", "P-146", "P-147", "P-148", "P-149", "P-150", "P-151", "P-152", "P-153", "P-154", "P-155", "P-156", "P-157", "P-158", "P-159", "P-160", "P-161", "P-162", "P-163", "P-164", "P-165", "P-166", "P-167", "P-168", "P-169", "P-170", "P-171", "P-172", "P-173", "P-174", "P-175", "P-176", "P-177", "P-178", "P-179", "P-180", "P-181", "P-182", "P-183", "P-184", "P-185", "P-186", "P-187", "P-188", "P-189", "P-190", "P-191", "P-192", "P-193", "P-194", "P-195", "P-196", "P-197", "P-198", "P-199"],
+      "labels": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "models": {
+        "model": {
+          "scores": [200, 199, 198, 197, 196, 195, 194, 193, 192, 191, 190, 189, 188, 187, 186, 185, 184, 183, 182, 181, 180, 179, 178, 177, 176, 175, 174, 173, 172, 171, 170, 169, 168, 167, 166, 165, 164, 163, 162, 161, 160, 159, 158, 157, 156, 155, 154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128, 127, 126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+          "expected": {
+            "roc_auc": 0.7525252525252525,
+            "ci95": [0.266229088971784, 1, 0.06156097715088639],
+            "ap": 0.51,
+            "pr_auc": 0.5075252525252525,
+            "ef": [50, 25, 10, 5],
+            "bedroc": 0.5250055269469603,
+            "classification": {
+              "tp": 2,
+              "tn": 99,
+              "fp": 99,
+              "fn": 0,
+              "sensitivity": 1,
+              "specificity": 0.5,
+              "precision": 0.019801980198019802,
+              "negative_predictive_value": 1,
+              "accuracy": 0.505,
+              "balanced_accuracy": 0.75,
+              "f1": 0.038834951456310676,
+              "matthews_correlation_coefficient": 0.0995037190209989,
+              "false_positive_rate": 0.5,
+              "false_negative_rate": 0,
+              "youden_j": 0.5
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [200, 2, 50, 1],
+            "ya": 0.02,
+            "gh": 0.10535353535353535,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 100
+    },
+    {
+      "id": "multiple_models",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005", "P-006", "P-007"],
+      "labels": [1, 1, 1, 1, 0, 0, 0, 0],
+      "models": {
+        "a": {
+          "scores": [8, 7, 3, 2, 6, 5, 4, 1],
+          "expected": {
+            "roc_auc": 0.625,
+            "ci95": [0.1350090038649866, 1, 0.0625],
+            "ap": 0.7678571428571428,
+            "pr_auc": 0.7464285714285714,
+            "ef": [2, 2, 2, 2],
+            "bedroc": 0.9933105470862608,
+            "classification": {
+              "tp": 2,
+              "tn": 1,
+              "fp": 3,
+              "fn": 2,
+              "sensitivity": 0.5,
+              "specificity": 0.25,
+              "precision": 0.4,
+              "negative_predictive_value": 0.3333333333333333,
+              "accuracy": 0.375,
+              "balanced_accuracy": 0.375,
+              "f1": 0.4444444444444444,
+              "matthews_correlation_coefficient": -0.2581988897471611,
+              "false_positive_rate": 0.75,
+              "false_negative_rate": 0.5,
+              "youden_j": -0.25
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [8, 4, 2, 2],
+            "ya": 1,
+            "gh": 0.875,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        },
+        "b": {
+          "scores": [8, 7, 6, 3, 5, 4, 2, 1],
+          "expected": {
+            "roc_auc": 0.875,
+            "ci95": [0.5921035664809571, 1, 0.020833333333333332],
+            "ap": 0.9166666666666666,
+            "pr_auc": 0.9083333333333333,
+            "ef": [2, 2, 2, 2],
+            "bedroc": 0.9994956905202759,
+            "classification": {
+              "tp": 3,
+              "tn": 2,
+              "fp": 2,
+              "fn": 1,
+              "sensitivity": 0.75,
+              "specificity": 0.5,
+              "precision": 0.6,
+              "negative_predictive_value": 0.6666666666666666,
+              "accuracy": 0.625,
+              "balanced_accuracy": 0.625,
+              "f1": 0.6666666666666666,
+              "matthews_correlation_coefficient": 0.2581988897471611,
+              "false_positive_rate": 0.5,
+              "false_negative_rate": 0.25,
+              "youden_j": 0.25
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [8, 4, 2, 2],
+            "ya": 1,
+            "gh": 0.875,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        },
+        "c": {
+          "scores": [7, 5, 2, 1, 8, 6, 4, 3],
+          "expected": {
+            "roc_auc": 0.3125,
+            "ci95": [0, 0.7484726840436925, 0.049479166666666664],
+            "ap": 0.48214285714285715,
+            "pr_auc": 0.37797619047619047,
+            "ef": [0, 0, 0, 0],
+            "bedroc": 0.0758165260113987,
+            "classification": {
+              "tp": 2,
+              "tn": 1,
+              "fp": 3,
+              "fn": 2,
+              "sensitivity": 0.5,
+              "specificity": 0.25,
+              "precision": 0.4,
+              "negative_predictive_value": 0.3333333333333333,
+              "accuracy": 0.375,
+              "balanced_accuracy": 0.375,
+              "f1": 0.4444444444444444,
+              "matthews_correlation_coefficient": -0.2581988897471611,
+              "false_positive_rate": 0.75,
+              "false_negative_rate": 0.5,
+              "youden_j": -0.25
+            },
+            "unavailable_reason": null,
+            "hit_list_counts": [8, 4, 2, 1],
+            "ya": 0.5,
+            "gh": 0.328125,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 4,
+      "pairwise": [
+        {
+          "models": ["a", "b"],
+          "p": 0.22067136191984676,
+          "delta_auc": -0.25,
+          "holm_p": 0.22067136191984676
+        },
+        {
+          "models": ["a", "c"],
+          "p": 0.020637558243972183,
+          "delta_auc": 0.3125,
+          "holm_p": 0.041275116487944366
+        },
+        {
+          "models": ["b", "c"],
+          "p": 0.0008890490306585476,
+          "delta_auc": 0.5625,
+          "holm_p": 0.0026671470919756427
+        }
+      ]
+    },
+    {
+      "id": "binary_only",
+      "parent_ids": ["P-000", "P-001", "P-002", "P-003", "P-004", "P-005"],
+      "labels": [1, 1, 1, 0, 0, 0],
+      "models": {
+        "model": {
+          "scores": null,
+          "expected": {
+            "roc_auc": null,
+            "ci95": null,
+            "ap": null,
+            "pr_auc": null,
+            "ef": null,
+            "bedroc": null,
+            "unavailable_reason": "No continuous scores exist; binary hit evidence is not a ranking.",
+            "classification": {
+              "tp": 2,
+              "tn": 2,
+              "fp": 1,
+              "fn": 1,
+              "sensitivity": 0.6666666666666666,
+              "specificity": 0.6666666666666666,
+              "precision": 0.6666666666666666,
+              "negative_predictive_value": 0.6666666666666666,
+              "accuracy": 0.6666666666666666,
+              "balanced_accuracy": 0.6666666666666666,
+              "f1": 0.6666666666666666,
+              "matthews_correlation_coefficient": 0.3333333333333333,
+              "false_positive_rate": 0.3333333333333333,
+              "false_negative_rate": 0.3333333333333333,
+              "youden_j": 0.33333333333333326
+            },
+            "hit_list_counts": [6, 3, 3, 2],
+            "ya": 0.6666666666666666,
+            "gh": 0.4444444444444444,
+            "aac": {
+              "status": "blocked",
+              "value": null,
+              "reason": "AAC definition unresolved; never substitute AUAC."
+            }
+          }
+        }
+      },
+      "threshold": 3,
+      "predicted_hits": [true, true, false, true, false, false]
+    }
+  ]
+}

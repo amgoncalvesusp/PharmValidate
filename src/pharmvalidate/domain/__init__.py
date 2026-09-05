@@ -1,3 +1,6 @@
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
 from .datasets import (
     ColumnMapping,
     DatasetAuditResult,
@@ -30,32 +33,34 @@ from .pharmacophore import (
     ResultState,
     ScoreDirection,
 )
-from .plots import (
-    AxisSpecification,
-    ExportFormat,
-    FigureUnit,
-    LegendSpecification,
-    LineSpecification,
-    LineStyle,
-    PlotPresetId,
-    PlotSpecification,
-    PlotType,
-    StatisticalAnnotation,
-)
 from .provenance import ProvenanceRecord
-from .validation import (
-    ConfusionMetrics,
-    RocPoint,
-    RocResult,
-    ThresholdCandidate,
-    ThresholdMode,
-    ThresholdResult,
-    ValidationInput,
-    ValidationSample,
-    ValidationWarning,
-    ValidationWarningCode,
-)
 from .warnings import ScientificWarning, WarningCode
+
+if TYPE_CHECKING:
+    from .plots import (
+        AxisSpecification,
+        ExportFormat,
+        FigureUnit,
+        LegendSpecification,
+        LineSpecification,
+        LineStyle,
+        PlotPresetId,
+        PlotSpecification,
+        PlotType,
+        StatisticalAnnotation,
+    )
+    from .validation import (
+        ConfusionMetrics,
+        RocPoint,
+        RocResult,
+        ThresholdCandidate,
+        ThresholdMode,
+        ThresholdResult,
+        ValidationInput,
+        ValidationSample,
+        ValidationWarning,
+        ValidationWarningCode,
+    )
 
 __all__ = [
     "ColumnMapping",
@@ -108,3 +113,45 @@ __all__ = [
     "ValidationWarningCode",
     "WarningCode",
 ]
+
+_PLOT_EXPORTS = frozenset(
+    {
+        "AxisSpecification",
+        "ExportFormat",
+        "FigureUnit",
+        "LegendSpecification",
+        "LineSpecification",
+        "LineStyle",
+        "PlotPresetId",
+        "PlotSpecification",
+        "PlotType",
+        "StatisticalAnnotation",
+    }
+)
+_VALIDATION_EXPORTS = frozenset(
+    {
+        "ConfusionMetrics",
+        "RocPoint",
+        "RocResult",
+        "ThresholdCandidate",
+        "ThresholdMode",
+        "ThresholdResult",
+        "ValidationInput",
+        "ValidationSample",
+        "ValidationWarning",
+        "ValidationWarningCode",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    # These models depend on validation.collapse, which imports the basic domain records.
+    if name in _PLOT_EXPORTS:
+        return getattr(import_module(".plots", __name__), name)
+    if name in _VALIDATION_EXPORTS:
+        return getattr(import_module(".validation", __name__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

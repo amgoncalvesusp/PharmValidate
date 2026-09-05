@@ -118,6 +118,7 @@ class Workspace(QWidget):
         self.setObjectName("centralWorkspace")
         self._service = service
         self._is_shutdown = False
+        self._tool_pages: dict[str, QWidget] = {}
         self._pages = QStackedWidget(self)
         self._pages.setObjectName("workspacePages")
         self._pages.addWidget(self._build_home_page())
@@ -153,6 +154,26 @@ class Workspace(QWidget):
         self._pages.setCurrentIndex(0)
         self.status_changed.emit("Ready")
 
+    def open_tool_page(self, tool_id: str) -> None:
+        from .tool_pages import create_tool_page
+
+        if tool_id not in self._tool_pages:
+            page = create_tool_page(tool_id, self._pages)
+            self._pages.addWidget(page)
+            self._tool_pages[tool_id] = page
+        self._pages.setCurrentWidget(self._tool_pages[tool_id])
+
+    def tool_widget(self, tool_id: str):
+        return getattr(self._tool_pages[tool_id], "widget")()
+
+    def discard_tool_page(self, tool_id: str) -> None:
+        page = self._tool_pages.pop(tool_id, None)
+        if page is not None:
+            widget = getattr(page, "widget")()
+            widget.close()
+            self._pages.removeWidget(page)
+            page.deleteLater()
+
     def launch_tool(self, tool_id: str) -> None:
         spec = _tool_spec(tool_id)
         intent = ToolLaunchIntent(spec.tool_id, spec.label, spec.module_id)
@@ -166,6 +187,10 @@ class Workspace(QWidget):
         if self._is_shutdown:
             return
         self._is_shutdown = True
+        for page in self._tool_pages.values():
+            widget = getattr(page, "widget", lambda: None)()
+            if widget is not None:
+                widget.close()
         self._service = _ClosedService()
 
     def _plan_tool(self, spec: _ToolSpec, module_id: ToolModuleId) -> None:

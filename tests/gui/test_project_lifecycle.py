@@ -226,7 +226,12 @@ def test_duplicate_analysis_supports_canonical_batch_workflow_recipe_settings(
         },
         "runner": {"mode": "headless_cli"},
     }
-    manifest = created.manifest.model_copy(update={"run_ids": (run_id,), "settings": canonical})
+    settings = {
+        **canonical,
+        "interrupted_jobs": {run_id: {"kind": "conformer_batch", "command": {}}},
+        "ui_state": {"selected_tab": "reports"},
+    }
+    manifest = created.manifest.model_copy(update={"run_ids": (run_id,), "settings": settings})
     service.save_project(_save_command(created.root, manifest))
 
     duplicated = service.duplicate_analysis(run_id)

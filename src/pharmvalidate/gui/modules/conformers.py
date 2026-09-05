@@ -71,6 +71,8 @@ class ConformerGenerationModule(QWidget):
         self._owns_job_service = False
         self._job_worker_policy: int | str | None = None
         self._confirmation = confirmation_callback
+        self._submission_preparer: Callable[[Any], Any | None] | None = None
+        self._context_is_current: Callable[[], bool] | None = None
         self._large_job_threshold = large_job_threshold
         self._batch_context: dict[str, Any] | None = None
         self._workload_inputs = (1, 1, 1, None)
@@ -93,6 +95,18 @@ class ConformerGenerationModule(QWidget):
     @property
     def active_job_id(self) -> str | None:
         return self._active_job_id
+
+    def set_host_callbacks(
+        self,
+        *,
+        prepare_submission: Callable[[Any], Any | None],
+        confirm_large: ConfirmationCallback,
+        context_is_current: Callable[[], bool] | None = None,
+    ) -> None:
+        """Let the desktop register an approved command before job dispatch."""
+        self._submission_preparer = prepare_submission
+        self._confirmation = confirm_large
+        self._context_is_current = context_is_current
 
     def set_batch_context(
         self,
@@ -170,6 +184,13 @@ class ConformerGenerationModule(QWidget):
         if not self._confirm_if_large(estimate):
             return None
         try:
+            if self._submission_preparer is not None:
+                command = self._submission_preparer(command)
+                if command is None:
+                    return None
+                application = import_module("pharmvalidate.application")
+                if not isinstance(command, application.ConformerBatchCommand):
+                    raise TypeError("The desktop returned an invalid conformer command.")
             service = self._jobs(setup.worker_policy)
             job_id = service.submit(command)
         except Exception as error:
@@ -197,6 +218,9 @@ class ConformerGenerationModule(QWidget):
         return snapshot
 
     def resume(self) -> str | None:
+        if self._context_is_current is not None and not self._context_is_current():
+            self._reject(ValueError(), "The conformer checkpoint belongs to another project.")
+            return None
         if self._last_command is None or not self._job_terminal:
             self._reject(ValueError(), "No cancelled or completed conformer checkpoint is ready.")
             return None

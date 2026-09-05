@@ -6,12 +6,23 @@ from pathlib import Path
 from pharmvalidate.cli.main import main
 from pharmvalidate.projects import AnalysisRecipe, save_recipe
 
+_VALID_SOURCE = (
+    "Molecule_ID,Microspecies_ID,Stereoisomer_ID,Conformer_ID,Class,Fit,Result_State\n"
+    "A1,A1-m,A1-s,A1-c,active,4,valid_score\n"
+    "A2,A2-m,A2-s,A2-c,active,2,valid_score\n"
+    "D1,D1-m,D1-s,D1-c,decoy,3,valid_score\n"
+    "D2,D2-m,D2-s,D2-c,decoy,1,valid_score\n"
+)
+
 
 def _write_recipe(path: Path) -> Path:
     recipe = AnalysisRecipe(
         name="ROC validation recipe",
         module_ids=("datasets.import", "validation.roc"),
-        config={"scoring": {"direction": "higher_is_better"}},
+        config={
+            "import": {"adapter": "crossminer", "score_field": "Fit"},
+            "validation": {"bootstrap_replicates": 20},
+        },
     )
     save_recipe(path, recipe)
     return path
@@ -48,7 +59,7 @@ def test_main_returns_human_error_to_stderr(capsys, tmp_path: Path) -> None:
 def test_main_returns_json_recipe_summary(capsys, tmp_path: Path) -> None:
     recipe_path = _write_recipe(tmp_path / "recipe.json")
     input_path = tmp_path / "screen.csv"
-    input_path.write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    input_path.write_text(_VALID_SOURCE, encoding="utf-8")
 
     exit_code = main(
         [
@@ -76,7 +87,7 @@ def test_main_returns_exit_one_for_partial_batch_failure(capsys, tmp_path: Path)
     input_root = tmp_path / "datasets"
     input_root.mkdir()
     (input_root / "00-bad.txt").write_text("bad", encoding="utf-8")
-    (input_root / "10-good.csv").write_text("Molecule_ID,Fit\nmol-1,1.0\n", encoding="utf-8")
+    (input_root / "10-good.csv").write_text(_VALID_SOURCE, encoding="utf-8")
 
     exit_code = main(
         [

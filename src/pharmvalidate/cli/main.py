@@ -57,6 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for command_name in _PLANNING_COMMANDS:
         command = subparsers.add_parser(command_name)
         command.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+        _add_execution_options(command, command_name)
     run_recipe = subparsers.add_parser("run-recipe")
     run_recipe.add_argument("--recipe", required=True)
     run_recipe.add_argument("--input-root", required=True)
@@ -71,6 +72,37 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_limits(batch)
     batch.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     return parser
+
+
+def _add_execution_options(parser: argparse.ArgumentParser, command: str) -> None:
+    parser.add_argument("--input", help="Source file; for report, an existing project directory.")
+    parser.add_argument("--output", help="New output file; for conformers/validate, project root.")
+    if command != "report":
+        parser.add_argument("--config", help="Explicit typed JSON configuration; see command help.")
+    if command == "validate":
+        parser.add_argument("--analysis-unit", choices=("parent", "microspecies"))
+        parser.epilog = (
+            'Config: {"import": {"adapter":"crossminer", "score_field":"Fit"}, '
+            '"validation": {"bootstrap_replicates":2000}}. --analysis-unit is required.'
+        )
+    elif command == "import-pharmacophore":
+        parser.epilog = (
+            "Config is ImportOptions: crossminer needs score_field Fit/RMSD; "
+            "generic needs confirmed ColumnMapping and score_direction."
+        )
+    elif command in {"dataset-audit", "decoys"}:
+        parser.epilog = (
+            "Config is ColumnMapping with molecule_id, structure, experimental_class "
+            "and class_mapping_confirmed=true. No labels are inferred."
+        )
+    elif command == "conformers":
+        parser.epilog = (
+            "Input: strict SMILES [ID] lines, no header, or SDF/MOL2/PDB. Config is "
+            "ConformerSetupCommand; headless execution is sequential (worker_policy=1)."
+        )
+    if command == "report":
+        parser.add_argument("--run-id", help="Persisted validation run; defaults to selected run.")
+        parser.add_argument("--format", choices=("html", "pdf", "xlsx", "methods"))
 
 
 def _add_limits(parser: argparse.ArgumentParser) -> None:
@@ -93,9 +125,14 @@ def _positive_integer(value: str) -> int:
 def _dispatch(args: argparse.Namespace, service: WorkflowService) -> object:
     command_name = args.command
     if command_name in _PLANNING_COMMANDS:
-        return service.plan_module(
+        from .execution import execute_command, requests_execution
+
+        if requests_execution(args):
+            return execute_command(args)
+        planned = service.plan_module(
             WorkflowModuleCommand(module_id=_PLANNING_COMMANDS[command_name])
         )
+        return {**planned.model_dump(mode="json"), "mode": "plan_only"}
     if command_name == "run-recipe":
         return service.run_recipe(
             RunRecipeCommand(
@@ -173,6 +210,13 @@ def _serialize_payload(payload: dict[str, object]) -> str:
 
 
 def _human_success(result: object) -> str:
+    if isinstance(result, dict):
+        if result.get("mode") == "plan_only":
+            return (
+                f"Module: {result['module_id']}\nMode: plan only; no execution.\n"
+                f"Start: {result['plan']['start']}\nEnd: {result['plan']['end']}\n"
+            )
+        return _serialize_payload(result)
     if hasattr(result, "dataset_count"):
         return _human_batch_summary(result)
     if hasattr(result, "project_root"):

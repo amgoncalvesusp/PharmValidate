@@ -1,0 +1,40 @@
+name: License audit
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install locked environment
+        run: uv sync --locked --all-groups
+      - name: Test inventory and schema validation
+        run: uv run --no-sync python -m pytest tests/packaging/test_license_inventory.py -q
+      - name: Generate runtime inventory
+        run: uv run --no-sync python scripts/generate_third_party_licenses.py --output-dir dist/compliance
+      - name: Generate and validate CycloneDX schema
+        run: uv run --no-sync python scripts/generate_sbom.py --output dist/compliance/sbom.json
+      - name: Gate unresolved dependency licenses
+        run: uv run --no-sync python scripts/generate_third_party_licenses.py --output-dir dist/compliance --verify
+      - name: Preserve audit evidence even when the gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: license-audit-${{ matrix.os }}
+          path: dist/compliance/
+          if-no-files-found: error

@@ -4,6 +4,7 @@
 .ruff_cache/
 .mypy_cache/
 .coverage
+.coverage.*
 coverage.xml
 htmlcov/
 __pycache__/
@@ -11,4 +12,3 @@ __pycache__/
 build/
 dist/
 *.egg-info/
-

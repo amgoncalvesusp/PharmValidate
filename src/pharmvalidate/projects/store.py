@@ -5,6 +5,7 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from threading import RLock
 from typing import cast
 
 from pydantic import ValidationError
@@ -13,6 +14,9 @@ from .migrations import migrate_project
 from .schema import PROJECT_SCHEMA_VERSION, ProjectManifest
 
 PROJECT_MANIFEST_FILENAME = "project.json"
+# Coordinate commits from GUI workers and the main thread. This is deliberately
+# in-process protection, not a cross-process/multi-user project locking protocol.
+_COMMIT_LOCK = RLock()
 
 
 class ProjectPersistenceError(RuntimeError):
@@ -69,14 +73,20 @@ class ProjectStore:
         return store
 
     def save(self, manifest: ProjectManifest) -> ProjectManifest:
+        expected = self.manifest
         try:
             validated = _validated_manifest(manifest)
             serialized = self._prepare_manifest(validated)
         except (ValueError, ValidationError, TypeError) as exc:
             raise ProjectPersistenceError(f"Serialized manifest failed validation: {exc}") from exc
 
-        _atomic_write(self.manifest_path, serialized)
-        self.manifest = validated
+        with _COMMIT_LOCK:
+            if type(self).open(self.root).manifest != expected:
+                raise ProjectPersistenceError(
+                    "Project changed since it was opened; reload the project and retry."
+                )
+            _atomic_write(self.manifest_path, serialized)
+            self.manifest = validated
         return validated
 
     def _prepare_manifest(self, manifest: ProjectManifest) -> bytes:

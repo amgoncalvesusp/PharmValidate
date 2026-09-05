@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -18,6 +20,7 @@ from rdkit.Chem.rdchem import Mol
 from pharmvalidate.chemistry.conformers import RDKIT_SEED_MAX, generate_conformers
 from pharmvalidate.domain.molecules import ConformerRecord
 from pharmvalidate.jobs.cancellation import CancellationToken
+from pharmvalidate.jobs.ensemble_rebuild import atomic_binary_writer
 from pharmvalidate.jobs.models import (
     CONFORMER_BATCH_SEED_RULE_VERSION,
     RISKY_FORMULA_PREFIXES,
@@ -439,43 +442,42 @@ def _rebuild_derived_artifacts(
 ) -> int:
     completed = set(checkpoint_state.completed_parent_uuids)
     manifest_rows: list[ConformerManifestRow] = []
-    ensemble_chunks: list[str] = []
-    mol2_chunks: list[str] = []
-
-    for parent in records:
-        if parent.parent_record.uuid not in completed:
-            continue
-        shard_path = _shard_path(output_root, parent.parent_record.uuid)
-        molecules = _read_validated_shard(
-            shard_path,
-            expected_parent=parent,
-            master_seed=config.conformer_config.master_seed,
-            expected_shard_path=None,
-            expected_evidence=checkpoint_state.shard_evidence.get(str(parent.parent_record.uuid)),
+    with ExitStack() as streams:
+        ensemble = streams.enter_context(
+            atomic_binary_writer(_output_path(output_root, _ENSEMBLE_FILENAME))
         )
-        ensemble_chunks.append(_read_text_file(shard_path))
-        for molecule in molecules:
-            manifest_rows.append(
-                _manifest_row_from_molecule(
-                    molecule,
-                    ensemble_record_index=len(manifest_rows) + 1,
-                )
+        mol2 = (
+            streams.enter_context(atomic_binary_writer(_output_path(output_root, _MOL2_FILENAME)))
+            if config.write_mol2
+            else None
+        )
+        for parent in records:
+            if parent.parent_record.uuid not in completed:
+                continue
+            shard_path = _shard_path(output_root, parent.parent_record.uuid)
+            molecules = _read_validated_shard(
+                shard_path,
+                expected_parent=parent,
+                master_seed=config.conformer_config.master_seed,
+                expected_shard_path=None,
+                expected_evidence=checkpoint_state.shard_evidence.get(
+                    str(parent.parent_record.uuid)
+                ),
             )
-            if config.write_mol2:
-                mol2_chunks.append(_mol_to_mol2_block(molecule))
-
-    checkpoint_module.atomic_write_bytes(
-        _output_path(output_root, _ENSEMBLE_FILENAME),
-        "".join(ensemble_chunks).encode("utf-8"),
-    )
+            with shard_path.open("rb") as source:
+                shutil.copyfileobj(source, ensemble, length=64 * 1024)
+            for molecule in molecules:
+                manifest_rows.append(
+                    _manifest_row_from_molecule(
+                        molecule, ensemble_record_index=len(manifest_rows) + 1
+                    )
+                )
+                if mol2 is not None:
+                    mol2.write(_mol_to_mol2_block(molecule).encode("utf-8"))
+            del molecules
     _write_manifest_parquet(_output_path(output_root, _MANIFEST_PARQUET_FILENAME), manifest_rows)
     if config.write_manifest_xlsx:
         _write_manifest_xlsx(_output_path(output_root, _MANIFEST_XLSX_FILENAME), manifest_rows)
-    if config.write_mol2:
-        checkpoint_module.atomic_write_bytes(
-            _output_path(output_root, _MOL2_FILENAME),
-            "".join(mol2_chunks).encode("utf-8"),
-        )
     return len(manifest_rows)
 
 

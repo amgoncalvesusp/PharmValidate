@@ -1,0 +1,230 @@
+name: Native release candidate evidence
+
+"on":
+  workflow_dispatch:
+    inputs:
+      appimagetool_url:
+        description: Pinned HTTPS asset from AppImage/appimagetool (or repository variable)
+        required: false
+        type: string
+      appimagetool_sha256:
+        description: Independently approved lowercase SHA256 (or repository variable)
+        required: false
+        type: string
+      appimage_runtime_url:
+        description: Pinned HTTPS runtime-x86_64 asset from AppImage/type2-runtime
+        required: false
+        type: string
+      appimage_runtime_sha256:
+        description: Independently approved runtime SHA256 (or repository variable)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  native:
+    name: Native ${{ matrix.platform }} candidate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows
+          - os: ubuntu-22.04
+            platform: linux
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PHARMVALIDATE_RELEASE_EVIDENCE: "1"
+      PHARMVALIDATE_COMPLIANCE_DIR: ${{ github.workspace }}/dist/compliance
+      APPIMAGETOOL_URL: ${{ inputs.appimagetool_url || vars.APPIMAGETOOL_URL }}
+      APPIMAGETOOL_SHA256: ${{ inputs.appimagetool_sha256 || vars.APPIMAGETOOL_SHA256 }}
+      APPIMAGETOOL: ${{ github.workspace }}/dist/tools/appimagetool-x86_64.AppImage
+      APPIMAGE_RUNTIME_URL: ${{ inputs.appimage_runtime_url || vars.APPIMAGE_RUNTIME_URL }}
+      APPIMAGE_RUNTIME_SHA256: ${{ inputs.appimage_runtime_sha256 || vars.APPIMAGE_RUNTIME_SHA256 }}
+      APPIMAGE_RUNTIME: ${{ github.workspace }}/dist/tools/runtime-x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sync the locked native environment
+        run: uv sync --locked --all-groups
+      - name: Install Linux GUI runtime prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libopengl0 libxkbcommon0 libxcb-cursor0 libglib2.0-0
+      - name: Run every source suite named by the release gate
+        id: source
+        continue-on-error: true
+        run: uv run --no-sync python scripts/collect_release_evidence.py suites --output-dir dist/release-tests
+      - name: Inventory installed native runtime dependencies
+        id: inventory
+        continue-on-error: true
+        run: uv run --no-sync python scripts/generate_third_party_licenses.py --output-dir dist/compliance
+      - name: Generate and schema-validate the native SBOM
+        id: sbom
+        continue-on-error: true
+        run: uv run --no-sync python scripts/generate_sbom.py --output dist/compliance/sbom.json
+      - name: Stage only existing project license and citation documents
+        id: legal
+        continue-on-error: true
+        run: uv run --no-sync python scripts/collect_release_evidence.py stage-legal --output-dir dist/compliance
+      - name: Locate an existing Inno Setup 6 compiler
+        id: inno
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $compilerCommand = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $compilerCandidates = @(
+            $(if ($compilerCommand) { $compilerCommand.Source })
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe')
+            (Join-Path $env:LOCALAPPDATA 'Programs/Inno Setup 6/ISCC.exe')
+          )
+          $compilerPath = $null
+          foreach ($candidate in $compilerCandidates) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+              $compilerBanner = (& $candidate /? 2>&1 | Out-String)
+              if ($compilerBanner -match '(?m)^Inno Setup 6 Command-Line Compiler\s*$') {
+                $compilerPath = $candidate
+                break
+              }
+            }
+          }
+          if (-not $compilerPath) {
+            throw 'Native installer blocked: Inno Setup 6 ISCC is not installed. No compiler is downloaded implicitly.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $compilerPath) -Encoding utf8
+          exit 0
+      - name: Fetch the explicitly pinned official AppImage tool
+        id: appimage
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: uv run --no-sync python scripts/collect_release_evidence.py download-tool --output dist/tools/appimagetool-x86_64.AppImage
+      - name: Fetch the independently pinned official type-2 runtime
+        id: runtime
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: uv run --no-sync python scripts/collect_release_evidence.py download-tool --kind runtime --output dist/tools/runtime-x86_64
+      - name: Build the native installer or AppImage
+        id: build
+        if: >-
+          (runner.os == 'Windows' && steps.inno.outcome == 'success') ||
+          (runner.os == 'Linux' && steps.appimage.outcome == 'success' && steps.runtime.outcome == 'success')
+        continue-on-error: true
+        run: |
+          mkdir -p dist
+          uv run --no-sync python scripts/build_native.py 2>&1 | tee dist/native-build.log
+      - name: Test the installed Windows app or native Linux AppImage
+        id: smoke
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: uv run --no-sync python scripts/collect_release_evidence.py smoke --artifact-dir dist/release --junit dist/native-smoke.xml
+      - name: Collect artifact hashes and validate native evidence
+        id: collect
+        if: always()
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python scripts/collect_release_evidence.py collect
+          --platform ${{ matrix.platform }} --artifact-dir dist/release
+          --suite-dir dist/release-tests --smoke-junit dist/native-smoke.xml
+          --legal-dir dist/compliance --output-dir dist/release-evidence
+      - name: Retain native evidence even when it is incomplete
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-${{ matrix.platform }}
+          path: dist/release-evidence/
+          if-no-files-found: error
+      - name: Retain source logs, legal inventory and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-diagnostics-${{ matrix.platform }}
+          path: |
+            dist/release-tests/
+            dist/compliance/
+            dist/native-build.log
+            dist/native-smoke.xml
+            build/native-build/PharmValidate/warn-PharmValidate.txt
+          if-no-files-found: warn
+      - name: Fail closed on any incomplete candidate step
+        if: always()
+        env:
+          SOURCE_OUTCOME: ${{ steps.source.outcome }}
+          INVENTORY_OUTCOME: ${{ steps.inventory.outcome }}
+          SBOM_OUTCOME: ${{ steps.sbom.outcome }}
+          LEGAL_OUTCOME: ${{ steps.legal.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          COLLECT_OUTCOME: ${{ steps.collect.outcome }}
+        run: python -c "import os; assert all(os.environ[n] == 'success' for n in ('SOURCE_OUTCOME','INVENTORY_OUTCOME','SBOM_OUTCOME','LEGAL_OUTCOME','BUILD_OUTCOME','SMOKE_OUTCOME','COLLECT_OUTCOME')), 'Candidate evidence is incomplete; inspect retained diagnostics.'"
+
+  gate:
+    name: Combine native evidence and evaluate release readiness
+    needs: native
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --all-groups
+      - name: Install GUI libraries required for source test collection
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libopengl0 libxkbcommon0 libxcb-cursor0 libglib2.0-0
+      - name: Download both diagnostic evidence sets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-evidence-*
+          path: dist/downloaded
+      - name: Require one revision and validated evidence from both platforms
+        id: merge
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python scripts/collect_release_evidence.py merge
+          --input-dir dist/downloaded/release-evidence-windows
+          --input-dir dist/downloaded/release-evidence-linux
+          --output-dir dist/combined-evidence
+      - name: Evaluate the existing release gate
+        id: gate
+        if: always()
+        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          uv run --no-sync python scripts/verify_release.py
+          --evidence-dir dist/combined-evidence
+          --json-output dist/combined-evidence/gate.json
+      - name: Retain combined evidence and gate diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: combined-release-candidate-evidence
+          path: dist/combined-evidence/
+          if-no-files-found: error
+      - name: Require matrix, merge and release gate success
+        if: always()
+        env:
+          NATIVE_OUTCOME: ${{ needs.native.result }}
+          MERGE_OUTCOME: ${{ steps.merge.outcome }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+        run: python -c "import os; assert all(os.environ[n] == 'success' for n in ('NATIVE_OUTCOME','MERGE_OUTCOME','GATE_OUTCOME')), 'Release candidate is not ready. This workflow never publishes a GitHub release.'"
