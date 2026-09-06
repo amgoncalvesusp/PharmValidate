@@ -258,6 +258,8 @@ def _scaffold_recipe_run(
         cleanup = staging_root if staging_root.exists() else project_root
         bundle_io.remove_owned_tree(cleanup, staging_identity)
         raise
+    finally:
+        bundle_io.release_owned_directory(staging_identity)
 
 
 def _populate_and_publish(
@@ -268,7 +270,7 @@ def _populate_and_publish(
     staging_root: Path,
     project_root: Path,
     max_input_bytes: int,
-    staging_identity: tuple[int, int],
+    staging_identity: bundle_io.OwnedDirectory,
 ) -> RunRecipeResult:
     from .batch_execution import execute_recipe_steps
 
@@ -466,7 +468,7 @@ def _write_failure_record(
         failure_path = staging / FAILURE_RECORD_FILENAME
         payload = _failure_payload(dataset_name, dataset_id, input_path, message)
         _write_exclusive_text(failure_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        if bundle_io.path_identity(staging) != identity:
+        if bundle_io.path_identity(staging) != identity.identity:
             raise RuntimeError("Failure record staging identity changed before publication.")
         bundle_io.publish_directory_no_replace(staging, destination)
         _require_owned_identity(destination, identity, "Published failure record")
@@ -475,6 +477,8 @@ def _write_failure_record(
         cleanup = staging if staging.exists() else destination
         bundle_io.remove_owned_tree(cleanup, identity)
         raise
+    finally:
+        bundle_io.release_owned_directory(identity)
     return BatchDatasetResult(
         dataset_name=dataset_name,
         dataset_id=dataset_id,
@@ -507,8 +511,8 @@ def _sanitize_text(value: str, *, max_length: int) -> str:
     return normalized[:max_length] or "unspecified"
 
 
-def _require_owned_identity(path: Path, identity: tuple[int, int], label: str) -> None:
-    if path.is_symlink() or bundle_io.path_identity(path) != identity:
+def _require_owned_identity(path: Path, identity: bundle_io.OwnedDirectory, label: str) -> None:
+    if path.is_symlink() or bundle_io.path_identity(path) != identity.identity:
         raise RuntimeError(f"{label} identity changed unexpectedly.")
 
 

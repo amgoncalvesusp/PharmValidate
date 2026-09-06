@@ -12,6 +12,26 @@ from scripts import verify_release as gate
 REVISION = "a" * 40
 
 
+@pytest.mark.parametrize("parameter", [r"line\n", r"unit\u03bcM", r"PySide6\Qt6Core.dll"])
+def test_collected_parameter_identity_preserves_literal_backslashes(
+    monkeypatch, tmp_path, parameter
+):
+    from types import SimpleNamespace
+
+    name = f"test_exact[{parameter}]"
+    raw_node = f"tests/unit/test_identity.py::{name}"
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=raw_node + "\n")
+    )
+    nodes = gate.collect_tests(tmp_path, "unit")
+    assert nodes == (raw_node,)
+    assert gate.case_key(nodes[0]) == ("tests.unit.test_identity", name)
+    assert gate.case_key(r"tests\unit\test_identity.py::" + name) == (
+        "tests.unit.test_identity",
+        name,
+    )
+
+
 def test_gate_rejects_collector_failures_even_with_otherwise_complete_evidence(candidate):
     root, evidence, *_ = candidate
     path = evidence / "manifest.json"

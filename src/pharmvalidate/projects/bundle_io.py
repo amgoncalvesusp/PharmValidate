@@ -9,6 +9,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -16,6 +17,8 @@ _CHUNK_BYTES = 1024 * 1024
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _RENAME_EXCL = 0x00000004
+_NATIVE_OPEN = os.open
+_NATIVE_STAT = os.stat
 
 type FileIdentity = tuple[int, int]
 type LockIdentity = tuple[int, int, int]
@@ -25,13 +28,53 @@ class BundleIoError(RuntimeError):
     pass
 
 
-def create_owned_temp_directory(parent: Path, prefix: str) -> tuple[Path, FileIdentity]:
+@dataclass(frozen=True)
+class OwnedDirectory:
+    identity: FileIdentity
+    descriptor: int | None
+    birth_ns: int | None = None
+
+
+def create_owned_temp_directory(parent: Path, prefix: str) -> tuple[Path, OwnedDirectory]:
     path = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    owner: OwnedDirectory | None = None
     try:
-        return path, path_identity(path)
+        owner = _pin_owned_directory(path)
+        if path_identity(path) != owner.identity:
+            raise BundleIoError("Temporary directory identity changed during creation.")
+        return path, owner
     except Exception:
-        shutil.rmtree(path, ignore_errors=True)
+        if owner is not None:
+            try:
+                remove_owned_tree(path, owner)
+            finally:
+                release_owned_directory(owner)
         raise
+
+
+def _pin_owned_directory(path: Path) -> OwnedDirectory:
+    before = path.stat(follow_symlinks=False)
+    _require_directory_metadata(before, str(path), require_attributes=os.name == "nt")
+    if os.name == "nt":
+        return OwnedDirectory(
+            (before.st_dev, before.st_ino),
+            None,
+            getattr(before, "st_birthtime_ns", before.st_ctime_ns),
+        )
+    if not _posix_descriptor_traversal_supported() or not shutil.rmtree.avoids_symlink_attacks:
+        raise BundleIoError("Safe descriptor-relative directory cleanup is unavailable.")
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _require_same_file(before, os.fstat(descriptor), str(path))
+        return OwnedDirectory((before.st_dev, before.st_ino), descriptor)
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def release_owned_directory(owner: OwnedDirectory) -> None:
+    if owner.descriptor is not None:
+        os.close(owner.descriptor)
 
 
 def snapshot_regular_source(
@@ -95,9 +138,11 @@ def _open_posix_source(
     try:
         _require_same_file(root_before, os.fstat(root_descriptor), label)
         for component in parts[:-1]:
+            parent_before = _stat_posix_directory(component, current, label)
             next_descriptor = os.open(component, directory_flags, dir_fd=current)
             try:
                 _require_directory_metadata(os.fstat(next_descriptor), label)
+                _require_same_file(parent_before, os.fstat(next_descriptor), label)
             except Exception:
                 os.close(next_descriptor)
                 raise
@@ -124,10 +169,16 @@ def _posix_descriptor_traversal_supported() -> bool:
     return (
         hasattr(os, "O_DIRECTORY")
         and hasattr(os, "O_NOFOLLOW")
-        and os.open in os.supports_dir_fd
-        and os.stat in os.supports_dir_fd
-        and os.stat in os.supports_follow_symlinks
+        and _NATIVE_OPEN in os.supports_dir_fd
+        and _NATIVE_STAT in os.supports_dir_fd
+        and _NATIVE_STAT in os.supports_follow_symlinks
     )
+
+
+def _stat_posix_directory(component: str, directory: int, label: str) -> os.stat_result:
+    metadata = os.stat(component, dir_fd=directory, follow_symlinks=False)
+    _require_directory_metadata(metadata, label)
+    return metadata
 
 
 def _stat_posix_leaf(component: str, directory: int, label: str) -> os.stat_result:
@@ -380,12 +431,45 @@ def path_identity(path: Path) -> FileIdentity:
     return metadata.st_dev, metadata.st_ino
 
 
-def remove_owned_tree(path: Path, identity: FileIdentity) -> None:
+def remove_owned_tree(path: Path, owner: OwnedDirectory) -> None:
+    """Delete only a still-owned root; POSIX content deletion is descriptor-anchored.
+
+    Keeping the descriptor open throughout the operation prevents inode reuse.
+    A renamed/replaced pathname can never redirect recursive removal elsewhere.
+    """
     try:
-        if path_identity(path) == identity and not path.is_symlink():
+        if not _matches_owned_directory(path, owner):
+            return
+        if owner.descriptor is not None:
+            _remove_posix_contents(owner.descriptor)
+            if _matches_owned_directory(path, owner):
+                path.rmdir()
+        else:
             shutil.rmtree(path)
     except OSError:
         pass
+
+
+def _matches_owned_directory(path: Path, owner: OwnedDirectory) -> bool:
+    metadata = path.stat(follow_symlinks=False)
+    try:
+        _require_directory_metadata(metadata, str(path), require_attributes=os.name == "nt")
+    except BundleIoError:
+        return False
+    if (metadata.st_dev, metadata.st_ino) != owner.identity:
+        return False
+    if owner.descriptor is not None:
+        return os.path.samestat(metadata, os.fstat(owner.descriptor))
+    return getattr(metadata, "st_birthtime_ns", metadata.st_ctime_ns) == owner.birth_ns
+
+
+def _remove_posix_contents(descriptor: int) -> None:
+    with os.scandir(descriptor) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.name, dir_fd=descriptor)
+            else:
+                os.unlink(entry.name, dir_fd=descriptor)
 
 
 def fsync_directory(directory: Path) -> None:
@@ -403,12 +487,14 @@ def fsync_directory(directory: Path) -> None:
 
 __all__ = [
     "BundleIoError",
+    "OwnedDirectory",
     "acquire_import_lock",
     "create_owned_temp_directory",
     "fsync_directory",
     "path_identity",
     "publish_directory_no_replace",
     "release_import_lock",
+    "release_owned_directory",
     "remove_owned_tree",
     "snapshot_regular_source",
     "verified_source_identity",

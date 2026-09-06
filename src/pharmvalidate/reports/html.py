@@ -31,6 +31,8 @@ _REMOTE_RESOURCE = re.compile(
     re.IGNORECASE,
 )
 _ACTIVE_HTML = re.compile(r"<(?:script|iframe|object|embed)\b", re.IGNORECASE)
+# Capability belongs to the native operations, not a tracing/test wrapper's identity.
+_NATIVE_PUBLICATION_OPERATIONS = (os.open, os.link, os.stat, os.unlink)
 
 
 class ReportExportError(RuntimeError):
@@ -256,8 +258,7 @@ def _open_directory(parent: Path, identity: bundle_io.FileIdentity) -> int | Non
 
 
 def _descriptor_publication_supported() -> bool:
-    operations = (os.open, os.link, os.stat, os.unlink)
-    return all(operation in os.supports_dir_fd for operation in operations)
+    return all(operation in os.supports_dir_fd for operation in _NATIVE_PUBLICATION_OPERATIONS)
 
 
 def _create_owned_temp(

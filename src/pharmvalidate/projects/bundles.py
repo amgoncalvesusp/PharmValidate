@@ -246,7 +246,10 @@ def create_project_bundle(
         _write_archive(destination_path, manifest, entries)
         return ProjectBundle(path=destination_path, manifest=manifest)
     finally:
-        bundle_io.remove_owned_tree(snapshot_root, snapshot_identity)
+        try:
+            bundle_io.remove_owned_tree(snapshot_root, snapshot_identity)
+        finally:
+            bundle_io.release_owned_directory(snapshot_identity)
 
 
 def import_project_bundle(
@@ -261,7 +264,7 @@ def import_project_bundle(
     destination.parent.mkdir(parents=True, exist_ok=True)
     lock_path, lock_identity = _lock_destination(destination)
     temp_root: Path | None = None
-    temp_identity: tuple[int, int] | None = None
+    temp_identity: bundle_io.OwnedDirectory | None = None
     published = False
     succeeded = False
     try:
@@ -295,7 +298,11 @@ def import_project_bundle(
                 cleanup_path = destination if published else temp_root
                 bundle_io.remove_owned_tree(cleanup_path, temp_identity)
         finally:
-            bundle_io.release_import_lock(lock_path, lock_identity)
+            try:
+                if temp_identity is not None:
+                    bundle_io.release_owned_directory(temp_identity)
+            finally:
+                bundle_io.release_import_lock(lock_path, lock_identity)
 
 
 def _validate_explicit_inputs(store: ProjectStore, values: tuple[str, ...]) -> tuple[str, ...]:
@@ -309,7 +316,7 @@ def _validate_explicit_inputs(store: ProjectStore, values: tuple[str, ...]) -> t
     return normalized
 
 
-def _temporary_import_directory(destination: Path) -> tuple[Path, tuple[int, int]]:
+def _temporary_import_directory(destination: Path) -> tuple[Path, bundle_io.OwnedDirectory]:
     return bundle_io.create_owned_temp_directory(destination.parent, f".{destination.name}-import-")
 
 

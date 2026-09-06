@@ -218,7 +218,7 @@ def test_bundle_import_rejects_tampered_member_hash_without_partial_destination(
 ) -> None:
     _store_value, bundle_path = _create_bundle(tmp_path)
     _rewrite_member(
-        bundle_path, "artifacts/results.csv", lambda _payload: b"id,score\r\nA1,0.10\r\n"
+        bundle_path, "artifacts/results.csv", lambda payload: payload.replace(b"0.95", b"0.10")
     )
     destination = tmp_path / "tampered-import"
 
@@ -556,7 +556,7 @@ def test_bundle_export_detects_source_swap_between_lstat_and_open(
 
     def _swap_then_open(path, flags, *args, **kwargs):
         nonlocal swapped
-        if Path(path) == source and not swapped:
+        if (Path(path) == source or (path == "input.csv" and "dir_fd" in kwargs)) and not swapped:
             swapped = True
             source.unlink()
             source.write_text("replacement bytes", encoding="utf-8")
@@ -929,6 +929,12 @@ def test_posix_descriptor_open_rejects_leaf_swap(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(bundle_io_module, "_posix_descriptor_traversal_supported", lambda: True)
     monkeypatch.setattr(
         bundle_io_module,
+        "_stat_posix_directory",
+        lambda *_args: artifacts.stat(follow_symlinks=False),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bundle_io_module,
         "_stat_posix_leaf",
         lambda *_args: source.stat(follow_symlinks=False),
         raising=False,
@@ -974,3 +980,126 @@ def test_unknown_posix_publish_platform_fails_closed(tmp_path: Path, monkeypatch
 
     with pytest.raises(bundle_io_module.BundleIoError, match="unsupported"):
         bundle_io_module.publish_directory_no_replace(source, destination)
+
+
+def test_posix_descriptor_open_rejects_parent_identity_swap(tmp_path: Path, monkeypatch) -> None:
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    metadata = {10: tmp_path.stat(), 11: replacement.stat()}
+    monkeypatch.setattr(bundle_io_module, "_posix_descriptor_traversal_supported", lambda: True)
+    monkeypatch.setattr(
+        bundle_io_module,
+        "_stat_posix_directory",
+        lambda *_args: original.stat(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bundle_io_module.os,
+        "open",
+        lambda path, *_args, **_kwargs: 10 if path == tmp_path else 11,
+    )
+    monkeypatch.setattr(bundle_io_module.os, "fstat", metadata.__getitem__)
+    monkeypatch.setattr(bundle_io_module.os, "close", lambda *_args: None)
+    with pytest.raises(bundle_io_module.BundleIoError, match="changed during verified traversal"):
+        bundle_io_module._open_posix_source(tmp_path, ("original", "input.csv"), "input.csv")
+
+
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+def test_import_cleanup_preserves_original_error_for_nondirectory_replacement(
+    tmp_path: Path, monkeypatch, replacement: str
+) -> None:
+    if replacement == "symlink" and os.name != "posix":
+        pytest.skip("Native POSIX symlink test")
+    _store_value, bundle_path = _create_bundle(tmp_path)
+    external = tmp_path / "external.txt"
+    external.write_text("external", encoding="utf-8")
+    replaced: list[Path] = []
+
+    def _replace_then_fail(_archive, temp_root, _limits):
+        temp_root.rmdir()
+        if replacement == "symlink":
+            temp_root.symlink_to(external)
+        else:
+            temp_root.write_text("replacement", encoding="utf-8")
+        replaced.append(temp_root)
+        raise ProjectBundleError("original extraction failure")
+
+    monkeypatch.setattr(bundles_module, "_extract_validated_archive", _replace_then_fail)
+    with pytest.raises(ProjectBundleError, match="original extraction failure"):
+        import_project_bundle(bundle_path, tmp_path / "import-replaced")
+    assert replaced[0].read_text(encoding="utf-8") == (
+        "external" if replacement == "symlink" else "replacement"
+    )
+    assert external.read_text(encoding="utf-8") == "external"
+    assert not (tmp_path / ".import-replaced.import.lock").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX descriptor cleanup")
+def test_owned_cleanup_remains_anchored_when_root_is_renamed(tmp_path: Path, monkeypatch) -> None:
+    root, owner = bundle_io_module.create_owned_temp_directory(tmp_path, ".owned-")
+    (root / "owned.txt").write_text("owned", encoding="utf-8")
+    moved = tmp_path / "moved-owned"
+    original_remove = bundle_io_module._remove_posix_contents
+
+    def _swap_then_remove(descriptor):
+        root.rename(moved)
+        root.mkdir()
+        (root / "external.txt").write_text("external", encoding="utf-8")
+        original_remove(descriptor)
+
+    monkeypatch.setattr(bundle_io_module, "_remove_posix_contents", _swap_then_remove)
+    try:
+        bundle_io_module.remove_owned_tree(root, owner)
+        assert (root / "external.txt").read_text(encoding="utf-8") == "external"
+        assert not tuple(moved.iterdir())
+    finally:
+        bundle_io_module.release_owned_directory(owner)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX descriptor lifecycle")
+@pytest.mark.parametrize("operation", ["export", "import"])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_bundle_releases_owned_descriptors(
+    tmp_path: Path, monkeypatch, operation: str, cleanup_fails: bool
+) -> None:
+    store, bundle_path = _create_bundle(tmp_path)
+    descriptors: list[int] = []
+    original_create = bundle_io_module.create_owned_temp_directory
+
+    def _capture_owner(parent, prefix):
+        path, owner = original_create(parent, prefix)
+        assert owner.descriptor is not None
+        descriptors.append(owner.descriptor)
+        return path, owner
+
+    def _fail(*_args, **_kwargs):
+        raise RuntimeError("simulated cleanup failure")
+
+    monkeypatch.setattr(bundle_io_module, "create_owned_temp_directory", _capture_owner)
+    if cleanup_fails:
+        monkeypatch.setattr(bundle_io_module, "remove_owned_tree", _fail)
+        if operation == "import":
+            monkeypatch.setattr(bundles_module, "_extract_validated_archive", _fail)
+
+    def _run():
+        if operation == "import":
+            return import_project_bundle(bundle_path, tmp_path / "descriptor-import")
+        return create_project_bundle(
+            store,
+            tmp_path / "descriptor-export.zip",
+            mode=BundleMode.PORTABLE,
+            input_artifact_ids=("input-dataset",),
+        )
+
+    if cleanup_fails:
+        with pytest.raises(RuntimeError, match="simulated cleanup failure"):
+            _run()
+    else:
+        _run()
+    assert descriptors
+    for descriptor in descriptors:
+        with pytest.raises(OSError) as exc_info:
+            os.fstat(descriptor)
+        assert exc_info.value.errno == errno.EBADF

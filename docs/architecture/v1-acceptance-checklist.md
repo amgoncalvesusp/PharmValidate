@@ -133,6 +133,32 @@ record on someone's behalf or infer review from successful packaging.
 
 ## Current acceptance boundary
 
+### Follow-up, 6 September 2026
+
+The resumed source snapshot passed the complete default suites on both systems:
+
+- Windows: 1,133 passed, 25 platform/optional skips, 236.41 seconds;
+  local JUnit: `build/windows-resume-tests.xml`.
+- Ubuntu 24.04 under WSL2: 1,146 passed, 12 platform/optional skips,
+  330.41 seconds, with branch-inclusive coverage of 87.42%
+  (22,720 covered statements/branches out of 25,990).
+  Local evidence: `build/wsl-tests.xml` and `build/wsl-coverage.xml`.
+
+The Linux run used its own locked virtual environment on the WSL filesystem.
+It includes real POSIX replacement/cleanup regressions and descriptor lifecycle
+tests. WSL is now usable for development tests; it still does not satisfy the
+native-package receipt policy above. Ruff, formatting, Pyright and actionlint
+passed. The dependency audit reported no known vulnerabilities after retaining
+only the previously documented `PYSEC-2026-113` non-applicability exception;
+raw output is `build/pip-audit-wsl-resume.json`.
+
+These are development results, not v1.0 release approval. Native candidate builds
+must be revalidated at the committed revision, and artifact-bound third-party
+license review remains outstanding. Historical results below are retained for
+traceability, not substituted for current receipts.
+
+### Earlier development evidence
+
 Local development verification on 2026-09-04: the final default suite passed
 1,126 tests with 19 explicitly skipped platform/optional cases in 207.59 seconds.
 Branch-inclusive coverage was 87.43%. The coverage run initially exceeded a

@@ -37,13 +37,20 @@ def test_bundle_omits_unused_gpl_only_virtual_keyboard_but_preserves_other_qt(
     ]
     analysis_arguments = {}
     collected = []
+    data_entries = [
+        ("libQt6VirtualKeyboard.so.6", library, "SYMLINK"),
+        ("qtvirtualkeyboardplugin.dll", plugin, "SYMLINK"),
+        ("libQt6Core.so.6", "PySide6/Qt/lib/libQt6Core.so.6", "SYMLINK"),
+        ("pharmvalidate/resources/compliance/LICENSE", "project/LICENSE", "DATA"),
+    ]
 
     def analysis(*args, **kwargs):
         analysis_arguments.update(kwargs)
-        return SimpleNamespace(binaries=entries, pure=[], scripts=[], datas=[])
+        return SimpleNamespace(binaries=entries, pure=[], scripts=[], datas=data_entries)
 
     def collect(executable, binaries, datas, **kwargs):
         collected.extend(binaries)
+        collected.extend(datas)
 
     spec = Path(__file__).parents[2] / "packaging" / "PharmValidate.spec"
     scope = {
@@ -59,4 +66,6 @@ def test_bundle_omits_unused_gpl_only_virtual_keyboard_but_preserves_other_qt(
         "PySide6/Qt6Core.dll",
         "PySide6/Qt6Qml.dll",
         "PySide6/Qt6Pdf.dll",
+        "libQt6Core.so.6",
+        "pharmvalidate/resources/compliance/LICENSE",
     }

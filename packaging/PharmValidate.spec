@@ -36,14 +36,19 @@ _virtual_keyboard_binaries = (
     "qt6virtualkeyboard.", "libqt6virtualkeyboard.",
     "qtvirtualkeyboardplugin.", "libqtvirtualkeyboardplugin.",
 )
-bundle_binaries = [
-    entry for entry in analysis.binaries
-    if not entry[0].replace("\\", "/").rsplit("/", 1)[-1].lower().startswith(
-        _virtual_keyboard_binaries
+def _excluded_virtual_keyboard(entry):
+    names = (entry[0], entry[1]) if entry[2] == "SYMLINK" else (entry[0],)
+    return any(
+        name.replace("\\", "/").rsplit("/", 1)[-1].lower().startswith(
+            _virtual_keyboard_binaries
+        ) for name in names
     )
-]
+
+bundle_binaries = [entry for entry in analysis.binaries if not _excluded_virtual_keyboard(entry)]
+# Linux shared-library aliases can be DATA/SYMLINK entries, not only binaries.
+bundle_data = [entry for entry in analysis.datas if not _excluded_virtual_keyboard(entry)]
 archive = PYZ(analysis.pure)
 executable = EXE(archive, analysis.scripts, [], exclude_binaries=True,
                  name="PharmValidate", console=True, upx=False)
-bundle = COLLECT(executable, bundle_binaries, analysis.datas,
+bundle = COLLECT(executable, bundle_binaries, bundle_data,
                  name="PharmValidate", upx=False)

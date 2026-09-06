@@ -206,6 +206,20 @@ def test_atomic_publication_preserves_racing_destination_and_cleans_owned_temp(
     assert not tuple(tmp_path.glob(".racing.html.*.tmp"))
 
 
+def test_instrumented_link_keeps_native_descriptor_capability(monkeypatch) -> None:
+    import pharmvalidate.reports.html as html_module
+
+    operations = (
+        html_module.os.open,
+        html_module.os.link,
+        html_module.os.stat,
+        html_module.os.unlink,
+    )
+    monkeypatch.setattr(html_module.os, "supports_dir_fd", set(operations))
+    monkeypatch.setattr(html_module.os, "link", lambda *args, **kwargs: None)
+    assert html_module._descriptor_publication_supported()
+
+
 def test_parent_swap_cannot_redirect_publication_or_leave_owned_files(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -32,6 +32,20 @@ archive was inspected to verify that it includes the unavailable-ROC CLI fix.
 
 ## Candidate workflow and evidence boundary
 
+On 6 September 2026, Ubuntu 24.04 under WSL2 became operational (kernel
+`6.6.87.2-microsoft-standard-WSL2`). A separate Linux environment on the WSL
+filesystem was synchronized from `uv.lock`; no Windows virtual environment was
+reused. All 104 focused bundle, report, Qt-profile and release-gate regressions
+passed there. This supersedes the earlier WSL startup failure for development
+testing, but does not replace hosted native Linux package acceptance.
+
+The Linux fixes pin temporary-directory ownership during cleanup, verify parent
+identity during descriptor-relative traversal, and preserve original failures
+when another object replaces a temporary path. The package excludes both Qt
+Virtual Keyboard binaries and their Linux symlink aliases. Evidence collection
+normalizes test-file paths without corrupting parameter values containing literal
+backslashes. These fixes do not approve third-party licenses.
+
 `.github/workflows/release.yml` is manually dispatched and never creates a GitHub release. Windows and Linux run separately on native hosted runners against the same commit. `scripts/collect_release_evidence.py suites` reads suite names directly from `scripts/verify_release.py`; it preserves each full raw JUnit report and continues collecting other suites after a test failure.
 
 With `PHARMVALIDATE_RELEASE_EVIDENCE=1`, `tests/conftest.py` records the actual Git revision and clean-tree state before and after each pytest session. Normal test runs do not execute these Git checks. Generated evidence, legal inventories, and binaries live under ignored `dist/` or `build/` directories; source legal documents are copied, not rewritten.

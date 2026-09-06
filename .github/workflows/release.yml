@@ -66,6 +66,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libopengl0 libxkbcommon0 libxcb-cursor0 libglib2.0-0
+          sudo apt-get install -y libxcb-shape0 libxcb-keysyms1 libxcb-xkb1 libxcb-icccm4 libxkbcommon-x11-0
       - name: Run every source suite named by the release gate
         id: source
         continue-on-error: true
@@ -192,6 +193,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libopengl0 libxkbcommon0 libxcb-cursor0 libglib2.0-0
+          sudo apt-get install -y libxcb-shape0 libxcb-keysyms1 libxcb-xkb1 libxcb-icccm4 libxkbcommon-x11-0
       - name: Download both diagnostic evidence sets
         uses: actions/download-artifact@v4
         with:

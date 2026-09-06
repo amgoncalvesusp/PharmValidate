@@ -92,9 +92,9 @@ def collect_tests(root: Path, suite: str) -> tuple[str, ...]:
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
     )
     nodes = tuple(
-        line.strip().replace("\\", "/")
+        line.strip()
         for line in result.stdout.splitlines()
-        if line.startswith("tests/") and "::" in line
+        if line.startswith(("tests/", "tests\\")) and "::" in line
     )
     if not nodes or len(nodes) != len(set(nodes)):
         raise ValueError(f"{suite}: pytest collection is empty or duplicated")
@@ -103,7 +103,7 @@ def collect_tests(root: Path, suite: str) -> tuple[str, ...]:
 
 def case_key(node: str) -> tuple[str, str]:
     path, *parts = node.split("::")
-    classname = path.removesuffix(".py").replace("/", ".")
+    classname = path.removesuffix(".py").replace("\\", "/").replace("/", ".")
     return ".".join((classname, *parts[:-1])), parts[-1]
 
 
