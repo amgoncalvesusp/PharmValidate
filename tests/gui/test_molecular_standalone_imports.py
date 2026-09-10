@@ -59,6 +59,8 @@ def test_standalone_module_imports_sdf_without_conversion_module(
         assert mapper.preview.source_format.value == "sdf"
         assert mapper.preview.row_count == 2
         assert dialog.findChild(QScrollArea) is not None
+        help_toggle = mapper.findChild(QPushButton, "spreadsheetToggleHelp")
+        assert help_toggle is not None and not help_toggle.isChecked()
         for role, column in (
             ("molecule_id", "molecule_id"),
             ("structure", "smiles"),
