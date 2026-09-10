@@ -1,4 +1,5 @@
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,7 +151,7 @@ def test_native_inventory_records_links_without_reading_outside_bundle(tmp_path,
     report = json.loads(inventory.read_text(encoding="utf-8"))
     row = report["files"][0]
     assert row["path"] == "alias.so"
-    assert Path(row["symlink_target"]) == target
+    assert row["symlink_target"] == os.readlink(link)
     assert row["sha256"] is None
     assert row["size"] is None
     assert report["status"] == ("failed" if outside else "passed")
