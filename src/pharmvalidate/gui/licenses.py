@@ -30,6 +30,7 @@ class ComplianceDocuments:
     notices_text: str
     citation_text: str
     license_text: str = "The software license is unavailable in this installation."
+    redistribution_text: str = "Redistribution information is unavailable in this installation."
 
 
 def _read_document(resource: Traversable, missing_message: str) -> str:
@@ -60,6 +61,10 @@ def load_compliance_documents(resource_dir: Traversable | None = None) -> Compli
             root.joinpath("LICENSE"),
             "The software license is unavailable in this installation. "
             "Please consult LICENSE accompanying this software distribution.",
+        ),
+        redistribution_text=_read_document(
+            root.joinpath("REDISTRIBUTION.md"),
+            "Redistribution information is unavailable in this installation.",
         ),
     )
 
@@ -120,6 +125,7 @@ class AboutDialog(QDialog):
         for title, text, name in (
             ("Software citation", content.citation_text, "softwareCitationText"),
             ("Software license", content.license_text, "softwareLicenseText"),
+            ("Uso e redistribuição", content.redistribution_text, "redistributionText"),
         ):
             tab = QWidget(tabs)
             tab_layout = QVBoxLayout(tab)

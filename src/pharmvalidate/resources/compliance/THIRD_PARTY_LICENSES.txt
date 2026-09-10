@@ -103,7 +103,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 contourpy 1.3.3
-License: UNKNOWN
+License: BSD-3-Clause
 Source: https://github.com/contourpy/contourpy
 
 --- contourpy-1.3.3.dist-info/LICENSE ---
@@ -140,7 +140,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 cycler 0.12.1
-License: UNKNOWN
+License: BSD-3-Clause
 Source: https://github.com/matplotlib/cycler
 
 --- cycler-0.12.1.dist-info/LICENSE ---
@@ -926,7 +926,7 @@ SOFTWARE.
 
 ==============================================================================
 jinja2 3.1.6
-License: UNKNOWN
+License: BSD-3-Clause
 Source: https://github.com/pallets/jinja/
 
 --- jinja2-3.1.6.dist-info/licenses/LICENSE.txt ---
@@ -999,7 +999,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 kiwisolver 1.5.1
-License: UNKNOWN
+License: BSD-3-Clause
 Source: https://github.com/nucleic/kiwi
 
 --- kiwisolver-1.5.1.dist-info/licenses/LICENSE ---
@@ -4623,7 +4623,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 packaging 24.2
-License: UNKNOWN
+License: BSD-2-Clause
 Source: https://github.com/pypa/packaging
 
 --- packaging-24.2.dist-info/LICENSE ---
@@ -11597,7 +11597,7 @@ Public License instead of this License.  But first, please read
 
 ==============================================================================
 python-dateutil 2.9.0.post0
-License: UNKNOWN
+License: BSD-3-Clause
 Source: https://github.com/dateutil/dateutil
 
 --- python_dateutil-2.9.0.post0.dist-info/LICENSE ---

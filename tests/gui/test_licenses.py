@@ -55,6 +55,20 @@ def test_missing_bundle_is_explicit_and_does_not_use_checkout_files(tmp_path: Pa
     assert "unavailable" in documents.notices_text.lower()
     assert "unavailable" in documents.citation_text.lower()
     assert "unavailable" in documents.license_text.lower()
+    assert "unavailable" in documents.redistribution_text.lower()
+
+
+def test_redistribution_terms_are_packaged_and_visible(qapp: QApplication):
+    documents = load_compliance_documents()
+    assert "LGPL-3.0-only" in documents.redistribution_text
+    assert "--appimage-extract" in documents.redistribution_text
+    dialog = AboutDialog(documents=documents)
+    try:
+        viewer = dialog.findChild(QPlainTextEdit, "redistributionText")
+        assert viewer is not None and viewer.isReadOnly()
+        assert viewer.toPlainText() == documents.redistribution_text
+    finally:
+        dialog.close()
 
 
 def test_bundle_loader_reads_complete_plain_text(tmp_path: Path):

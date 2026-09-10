@@ -228,6 +228,53 @@ def _license(dist) -> tuple[str, str]:
     return "UNKNOWN", "unresolved installed metadata"
 
 
+def normalize_reviewed_metadata(package: dict) -> dict:
+    """Resolve only reviewed name/version/metadata/full-notice combinations."""
+    if package.get("license") != "UNKNOWN" or package.get("issues"):
+        return package
+    review = json.loads(
+        (ROOT / "scripts/licenses/reviewed-metadata.json").read_text(encoding="utf-8")
+    )
+    if review.get("schema_version") != 1:
+        raise ValueError("Unsupported reviewed license metadata schema.")
+    notices = package.get("notices", [])
+    observed = {}
+    for notice in notices:
+        text = notice.get("text")
+        if not isinstance(text, str) or notice.get("origin") != "installed-wheel":
+            return package
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        path = notice.get("path")
+        if path in observed or digest != notice.get("sha256"):
+            return package
+        observed[path] = digest
+    metadata_digest = hashlib.sha256(
+        str(package.get("license_metadata", "")).encode("utf-8")
+    ).hexdigest()
+    for rule in review["packages"]:
+        if (
+            rule["name"] == package.get("name")
+            and rule["version"] == package.get("version")
+            and rule["license_metadata_sha256"] == metadata_digest
+            and observed in rule["notice_sets"]
+            and license_status(rule["selected_license"]) == "allowed"
+        ):
+            return {
+                **package,
+                "license": rule["selected_license"],
+                "license_evidence": "reviewed exact installed metadata and notices",
+                "status": "allowed",
+                "license_normalization": {
+                    "source_urls": rule["source_urls"],
+                    "basis": rule["basis"],
+                    "license_metadata_sha256": metadata_digest,
+                    "notice_sha256_by_path": observed,
+                    "scope": review["scope"],
+                },
+            }
+    return package
+
+
 def collect_inventory(installed=None, *, profile="runtime", pyproject=ROOT / "pyproject.toml"):
     """Return sorted versioned metadata with verbatim notice text and content hashes."""
     distributions = tuple(metadata.distributions() if installed is None else installed)
@@ -242,17 +289,19 @@ def collect_inventory(installed=None, *, profile="runtime", pyproject=ROOT / "py
         expression, evidence = _license(dist)
         notices = notices + _supplemental_notices(expression)
         packages.append(
-            {
-                "name": name,
-                "version": dist.version,
-                "license": expression,
-                "license_evidence": evidence,
-                "license_metadata": dist.metadata.get("License", ""),
-                "status": license_status(expression),
-                "source_url": _source_url(dist),
-                "notices": notices,
-                "issues": issues,
-            }
+            normalize_reviewed_metadata(
+                {
+                    "name": name,
+                    "version": dist.version,
+                    "license": expression,
+                    "license_evidence": evidence,
+                    "license_metadata": dist.metadata.get("License", ""),
+                    "status": license_status(expression),
+                    "source_url": _source_url(dist),
+                    "notices": notices,
+                    "issues": issues,
+                }
+            )
         )
     return {
         "schema_version": 1,
@@ -269,6 +318,14 @@ def verify_inventory(inventory: dict) -> tuple[str, ...]:
     for package in inventory["packages"]:
         label = f"{package.get('name', '?')} {package.get('version', '?')}"
         status = license_status(str(package.get("license", "UNKNOWN")))
+        if package.get("license_normalization") or str(
+            package.get("license_evidence", "")
+        ).startswith("reviewed"):
+            normalized = normalize_reviewed_metadata({**package, "license": "UNKNOWN"})
+            if normalized.get("license") != package.get("license") or normalized.get(
+                "license_normalization"
+            ) != package.get("license_normalization"):
+                issues.append(f"{label}: reviewed metadata evidence no longer matches")
         if status != "allowed":
             issues.append(f"{label}: {status} license {package.get('license', 'UNKNOWN')}")
         if not package.get("name") or not package.get("version"):

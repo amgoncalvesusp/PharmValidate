@@ -7,7 +7,7 @@ PharmValidate is a scientific desktop and Python toolkit for pharmacophore valid
 - Author and inventor: Adriano Marques Gonçalves
 - Affiliation: UNIARA
 - Supported Python line: `>=3.12,<3.13`
-- Current package version: `0.1.0`
+- Current package version: `0.2.0`
 
 ## Dependency groups
 
@@ -22,6 +22,9 @@ PharmValidate's own code is available under the [MIT License](LICENSE), copyrigh
 2026 Adriano Marques Gonçalves. Third-party dependencies retain their original
 licenses and redistribution conditions; PharmValidate's MIT license does not
 relicense Qt, scientific libraries, fonts, or other bundled components.
+The [redistribution guide](src/pharmvalidate/resources/compliance/REDISTRIBUTION.md)
+explains the selected alternatives, Qt library replacement and source obligations.
+It is also available in the installed About dialog.
 
 Third-party notices, license inventory and CycloneDX SBOM are generated from the
 installed runtime. Unresolved dependency reviews block release; see the

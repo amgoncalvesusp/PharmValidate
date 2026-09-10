@@ -59,10 +59,10 @@
     {
       "name": "contourpy",
       "version": "1.3.3",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-3-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "BSD 3-Clause License\n\n Copyright (c) 2021-2025, ContourPy Developers.\n All rights reserved.\n\n Redistribution and use in source and binary forms, with or without\n modification, are permitted provided that the following conditions are met:\n\n 1. Redistributions of source code must retain the above copyright notice, this\n    list of conditions and the following disclaimer.\n\n 2. Redistributions in binary form must reproduce the above copyright notice,\n    this list of conditions and the following disclaimer in the documentation\n    and/or other materials provided with the distribution.\n\n 3. Neither the name of the copyright holder nor the names of its\n    contributors may be used to endorse or promote products derived from\n    this software without specific prior written permission.\n\n THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\n AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\n IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\n DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\n FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\n DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\n SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\n CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\n OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\n OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/contourpy/contourpy",
       "notices": [
         {
@@ -72,15 +72,26 @@
           "sha256": "8553102e03001dd966278098cc027d0683c412b34ea141351b060be4330f39a9"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/contourpy/contourpy/blob/v1.3.3/LICENSE"
+        ],
+        "basis": "The complete notice contains the three BSD conditions, including non-endorsement. Windows CRLF and Linux LF notices were independently retained.",
+        "license_metadata_sha256": "d3d2ca388bb40cfcabd217c061836db0275982a0efb18023a34e5cf845f4b193",
+        "notice_sha256_by_path": {
+          "contourpy-1.3.3.dist-info/LICENSE": "8553102e03001dd966278098cc027d0683c412b34ea141351b060be4330f39a9"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "cycler",
       "version": "0.12.1",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-3-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "Copyright (c) 2015, matplotlib project\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n* Redistributions of source code must retain the above copyright notice, this\n  list of conditions and the following disclaimer.\n\n* Redistributions in binary form must reproduce the above copyright notice,\n  this list of conditions and the following disclaimer in the documentation\n  and/or other materials provided with the distribution.\n\n* Neither the name of the matplotlib project nor the names of its\n  contributors may be used to endorse or promote products derived from\n  this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\nAND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\nIMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\nFOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\nDAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\nSERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\nCAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\nOR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\nOF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/matplotlib/cycler",
       "notices": [
         {
@@ -90,7 +101,18 @@
           "sha256": "f1218143d766da3fea66f13396b7f15df46a83303f29bf96ba6e98eb4d42f408"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/matplotlib/cycler/blob/v0.12.1/LICENSE"
+        ],
+        "basis": "Complete BSD three-clause notice, including non-endorsement; identical Windows/Linux wheel evidence.",
+        "license_metadata_sha256": "f1218143d766da3fea66f13396b7f15df46a83303f29bf96ba6e98eb4d42f408",
+        "notice_sha256_by_path": {
+          "cycler-0.12.1.dist-info/LICENSE": "f1218143d766da3fea66f13396b7f15df46a83303f29bf96ba6e98eb4d42f408"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "et-xmlfile",
@@ -143,10 +165,10 @@
     {
       "name": "jinja2",
       "version": "3.1.6",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-3-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/pallets/jinja/",
       "notices": [
         {
@@ -156,7 +178,18 @@
           "sha256": "3b49dcee4105eb37bac10faf1be260408fe85d252b8e9df2e0979fc1e094437b"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/pallets/jinja/blob/3.1.6/LICENSE.txt"
+        ],
+        "basis": "Complete Pallets BSD three-clause notice, including non-endorsement; identical Windows/Linux wheel evidence.",
+        "license_metadata_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "notice_sha256_by_path": {
+          "jinja2-3.1.6.dist-info/licenses/LICENSE.txt": "3b49dcee4105eb37bac10faf1be260408fe85d252b8e9df2e0979fc1e094437b"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "joblib",
@@ -179,10 +212,10 @@
     {
       "name": "kiwisolver",
       "version": "1.5.1",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-3-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "=========================\n The Kiwi licensing terms\n=========================\nKiwi is licensed under the terms of the Modified BSD License (also known as\nNew or Revised BSD), as follows:\n\nCopyright (c) 2013-2026, Nucleic Development Team\n\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\nRedistributions of source code must retain the above copyright notice, this\nlist of conditions and the following disclaimer.\n\nRedistributions in binary form must reproduce the above copyright notice, this\nlist of conditions and the following disclaimer in the documentation and/or\nother materials provided with the distribution.\n\nNeither the name of the Nucleic Development Team nor the names of its\ncontributors may be used to endorse or promote products derived from this\nsoftware without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND\nANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED\nWARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE\nFOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\nDAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\nSERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\nCAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\nOR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\nOF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\nAbout Kiwi\n----------\nChris Colbert began the Kiwi project in December 2013 in an effort to\ncreate a blisteringly fast UI constraint solver. Chris is still the\nproject lead.\n\nThe Nucleic Development Team is the set of all contributors to the Nucleic\nproject and its subprojects.\n\nThe core team that coordinates development on GitHub can be found here:\nhttp://github.com/nucleic. The current team consists of:\n\n* Chris Colbert\n\nOur Copyright Policy\n--------------------\nNucleic uses a shared copyright model. Each contributor maintains copyright\nover their contributions to Nucleic. But, it is important to note that these\ncontributions are typically only changes to the repositories. Thus, the Nucleic\nsource code, in its entirety is not the copyright of any single person or\ninstitution. Instead, it is the collective copyright of the entire Nucleic\nDevelopment Team. If individual contributors want to maintain a record of what\nchanges/contributions they have specific copyright on, they should indicate\ntheir copyright in the commit message of the change, when they commit the\nchange to one of the Nucleic repositories.\n\nWith this in mind, the following banner should be used in any source code file\nto indicate the copyright and license terms:\n\n#------------------------------------------------------------------------------\n# Copyright (c) 2013-2026, Nucleic Development Team.\n#\n# Distributed under the terms of the Modified BSD License.\n#\n# The full license is in the file LICENSE, distributed with this software.\n#------------------------------------------------------------------------------\n",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/nucleic/kiwi",
       "notices": [
         {
@@ -192,7 +225,18 @@
           "sha256": "b24c2bf6185f31a124ad6bacccae3071bdc7ad7882de00b00110aa62abb76a15"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/nucleic/kiwi/blob/1.5.1/LICENSE"
+        ],
+        "basis": "Modified/New/Revised BSD with all three conditions; the remainder describes contributor copyright, not another license. Windows CRLF and Linux LF variants retained.",
+        "license_metadata_sha256": "529c40e5f67f2f88904657a9f7879ae2f8dc76bc9bfef9cb10d988b48804ed61",
+        "notice_sha256_by_path": {
+          "kiwisolver-1.5.1.dist-info/licenses/LICENSE": "b24c2bf6185f31a124ad6bacccae3071bdc7ad7882de00b00110aa62abb76a15"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "markupsafe",
@@ -413,10 +457,10 @@
     {
       "name": "packaging",
       "version": "24.2",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-2-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/pypa/packaging",
       "notices": [
         {
@@ -438,7 +482,21 @@
           "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/pypa/packaging/blob/24.2/LICENSE",
+          "https://github.com/pypa/packaging/blob/24.2/LICENSE.BSD"
+        ],
+        "basis": "LICENSE explicitly permits either Apache-2.0 or BSD. Select the complete BSD-2-Clause alternative; retain both original alternatives and the grant.",
+        "license_metadata_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "notice_sha256_by_path": {
+          "packaging-24.2.dist-info/LICENSE": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48",
+          "packaging-24.2.dist-info/LICENSE.APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "packaging-24.2.dist-info/LICENSE.BSD": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "pandas",
@@ -689,10 +747,10 @@
     {
       "name": "python-dateutil",
       "version": "2.9.0.post0",
-      "license": "UNKNOWN",
-      "license_evidence": "unresolved installed metadata",
+      "license": "BSD-3-Clause",
+      "license_evidence": "reviewed exact installed metadata and notices",
       "license_metadata": "Dual License",
-      "status": "unknown",
+      "status": "allowed",
       "source_url": "https://github.com/dateutil/dateutil",
       "notices": [
         {
@@ -702,7 +760,18 @@
           "sha256": "ba00f51a0d92823b5a1cde27d8b5b9d2321e67ed8da9bc163eff96d5e17e577e"
         }
       ],
-      "issues": []
+      "issues": [],
+      "license_normalization": {
+        "source_urls": [
+          "https://github.com/dateutil/dateutil/blob/2.9.0.post0/LICENSE"
+        ],
+        "basis": "The final sentence explicitly applies BSD to all code, including code also covered by Apache-2.0. Select BSD-3-Clause for the entire distribution; preserve the complete mixed-history notice.",
+        "license_metadata_sha256": "199628ddb098f90709bb2dc43f816a5a40fe31690de0e25d0f4d6455fe6bc609",
+        "notice_sha256_by_path": {
+          "python_dateutil-2.9.0.post0.dist-info/LICENSE": "ba00f51a0d92823b5a1cde27d8b5b9d2321e67ed8da9bc163eff96d5e17e577e"
+        },
+        "scope": "Technical normalization of exact installed notices, not legal approval of native bundles. All original notices and metadata remain required."
+      }
     },
     {
       "name": "pytz",

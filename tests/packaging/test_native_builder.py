@@ -1,3 +1,5 @@
+import json
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -68,6 +70,7 @@ def test_native_builder_dispatches_only_requested_native_packaging(
     tmp_path, monkeypatch, platform, bundle_only
 ):
     monkeypatch.setattr(builder, "ROOT", tmp_path)
+    (tmp_path / "dist/native-build/PharmValidate").mkdir(parents=True)
     monkeypatch.setattr(builder.platform, "system", lambda: platform)
     monkeypatch.setattr(builder, "find_inno_compiler", lambda: tmp_path / "ISCC.exe")
     calls = []
@@ -86,3 +89,68 @@ def test_native_builder_dispatches_only_requested_native_packaging(
         assert calls[1][0].endswith("ISCC.exe")
     else:
         assert calls[1][-1] == "scripts/build_appimage.py"
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "libQt6VirtualKeyboardQml.so.6",
+        "libreadline.so.8",
+        "readline.cpython-312-x86_64-linux-gnu.so",
+    ],
+)
+def test_native_guard_rejects_actual_excluded_files_and_records_failed_inventory(
+    tmp_path, filename
+):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / filename).write_bytes(b"unwanted binary")
+    inventory = tmp_path / "compliance/bundle-files.json"
+    with pytest.raises(RuntimeError, match="Excluded native component"):
+        builder.audit_native_bundle(bundle, inventory)
+    report = json.loads(inventory.read_text(encoding="utf-8"))
+    assert report["status"] == "failed"
+    assert report["files"][0]["path"] == filename
+
+
+def test_native_guard_keeps_ordinary_libraries_and_records_exact_hashes(tmp_path):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    for filename in ("libedit.so.0", "libQt6Core.so.6", "math.cpython-312.so"):
+        (bundle / filename).write_bytes(filename.encode())
+    inventory = tmp_path / "compliance/bundle-files.json"
+    builder.audit_native_bundle(bundle, inventory)
+    report = json.loads(inventory.read_text(encoding="utf-8"))
+    assert report["status"] == "passed"
+    assert [row["path"] for row in report["files"]] == sorted(
+        row["path"] for row in report["files"]
+    )
+    for row in report["files"]:
+        assert row["size"] == len(row["path"])
+        assert row["sha256"] == sha256(row["path"].encode()).hexdigest()
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_native_inventory_records_links_without_reading_outside_bundle(tmp_path, outside):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    target = (tmp_path if outside else bundle) / "ordinary.so"
+    target.write_bytes(b"fixture")
+    link = bundle / "alias.so"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("This host cannot create symbolic links.")
+    inventory = tmp_path / "bundle-files.json"
+    if outside:
+        with pytest.raises(RuntimeError, match="leaves the bundle"):
+            builder.audit_native_bundle(bundle, inventory)
+    else:
+        builder.audit_native_bundle(bundle, inventory)
+    report = json.loads(inventory.read_text(encoding="utf-8"))
+    row = report["files"][0]
+    assert row["path"] == "alias.so"
+    assert Path(row["symlink_target"]) == target
+    assert row["sha256"] is None
+    assert row["size"] is None
+    assert report["status"] == ("failed" if outside else "passed")

@@ -161,6 +161,14 @@ jobs:
             dist/native-build.log
             dist/native-smoke.xml
             build/native-build/PharmValidate/warn-PharmValidate.txt
+            build/native-build/PharmValidate/Analysis-00.toc
+          if-no-files-found: warn
+      - name: Retain actual bundle file inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-files-${{ matrix.platform }}
+          path: dist/compliance/bundle-files.json
           if-no-files-found: warn
       - name: Fail closed on any incomplete candidate step
         if: always()

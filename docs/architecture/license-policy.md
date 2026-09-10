@@ -7,10 +7,43 @@ preservation of its copyright and permission notice. See the
 [Open Source Initiative's MIT text](https://opensource.org/license/mit).
 
 This selection applies to PharmValidate code only. Dependencies, fonts and other
-bundled materials retain their own terms. It does not resolve the 14 documented
+bundled materials retain their own terms. It does not resolve outstanding
 third-party reviews or waive Qt LGPL replacement, source and notice obligations.
 The software LICENSE, software citation and third-party notices are packaged and
 displayed separately.
+
+## 0.2.0 permissive redistribution profile
+
+The installed [redistribution guide](../../src/pharmvalidate/resources/compliance/REDISTRIBUTION.md)
+states MIT for original application code, documentation and icon, without academic-only
+or noncommercial restrictions. It selects the LGPL alternative for applicable Qt
+modules and documents library replacement and source-delivery obligations.
+It is not an artifact-specific human approval.
+
+Six exact metadata sets have been technically classified from complete original
+notices: contourpy 1.3.3, cycler 0.12.1, Jinja2 3.1.6 and kiwisolver 1.5.1
+are BSD-3-Clause; packaging 24.2 selects BSD-2-Clause from its explicit alternatives;
+python-dateutil 2.9.0.post0 selects the BSD-3-Clause permission covering all its code.
+Primary references and complete notice/metadata hashes are in
+`scripts/licenses/reviewed-metadata.json`. Changed versions, notices or metadata do
+not inherit these classifications. Raw notices and alternative-license texts remain
+intact. This reduces the examined runtime inventory's issues from 14 to 8; it does
+not resolve the four composite distributions or four Qt review records.
+
+Inspection of the f3459bd Linux AppImage found a previously missed
+`libQt6VirtualKeyboardQml.so.6`, plus GNU Readline and its optional Python extension.
+Both are unused by the application and have GPL obligations; the new packaging
+profile excludes the complete VirtualKeyboard family and readline. The native
+builder checks the actual output tree before creating installers and writes
+`dist/compliance/bundle-files.json` with file hashes and symlink targets. This is
+a file inventory, not an automatic mapping of every file to a license.
+
+The same inspected image contained no ReportLab DarkGarden font, but did contain
+Matplotlib fonts, QtPdf/PDFium, GNU numerical runtimes and Linux GUI dependencies.
+Their original license/source obligations still require reconciliation against
+each rebuilt artifact. A successful exclusion test does not authorize publication
+or turn third-party components into MIT. Retain old candidate evidence for provenance;
+never reuse its approval or hashes for a rebuilt package.
 
 Task 35 audits installed distributions, exact versions, metadata source URLs, and
 original notices. Run in the environment used to build the release:

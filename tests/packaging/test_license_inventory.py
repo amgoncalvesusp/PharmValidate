@@ -1,5 +1,6 @@
 """Release license gates exercise installed metadata and external command behavior."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -11,9 +12,89 @@ import pytest
 from scripts.generate_third_party_licenses import (
     collect_inventory,
     license_status,
+    normalize_reviewed_metadata,
     render_notices,
     verify_inventory,
 )
+
+
+@pytest.mark.parametrize(
+    "name,selected",
+    [
+        ("contourpy", "BSD-3-Clause"),
+        ("cycler", "BSD-3-Clause"),
+        ("jinja2", "BSD-3-Clause"),
+        ("kiwisolver", "BSD-3-Clause"),
+        ("packaging", "BSD-2-Clause"),
+        ("python-dateutil", "BSD-3-Clause"),
+    ],
+)
+def test_reviewed_metadata_requires_exact_original_evidence(name, selected):
+    from scripts.generate_third_party_licenses import ROOT
+
+    original = next(
+        item
+        for item in json.loads((ROOT / "license-inventory.json").read_text(encoding="utf-8"))[
+            "packages"
+        ]
+        if item["name"] == name
+    )
+    original = {**original, "license": "UNKNOWN"}
+    normalized = normalize_reviewed_metadata(original)
+    assert normalized["license"] == selected
+    assert normalized["notices"] == original["notices"]
+    assert normalized["license_metadata"] == original["license_metadata"]
+    assert normalized["license_normalization"]["source_urls"]
+    assert original["license"] == "UNKNOWN"
+    unix_notices = [
+        {
+            **notice,
+            "text": notice["text"].replace("\r\n", "\n"),
+            "sha256": hashlib.sha256(
+                notice["text"].replace("\r\n", "\n").encode("utf-8")
+            ).hexdigest(),
+        }
+        for notice in original["notices"]
+    ]
+    assert normalize_reviewed_metadata({**original, "notices": unix_notices})["license"] == selected
+    assert normalize_reviewed_metadata({**original, "version": "999"})["license"] == "UNKNOWN"
+    changed = [
+        {**notice, "text": notice["text"] + "Additional restrictions"}
+        for notice in original["notices"]
+    ]
+    assert normalize_reviewed_metadata({**original, "notices": changed})["license"] == "UNKNOWN"
+    changed = [
+        {**notice, "sha256": hashlib.sha256(notice["text"].encode()).hexdigest()}
+        for notice in changed
+    ]
+    assert normalize_reviewed_metadata({**original, "notices": changed})["license"] == "UNKNOWN"
+    assert (
+        normalize_reviewed_metadata({**original, "notices": original["notices"] * 2})["license"]
+        == "UNKNOWN"
+    )
+    assert (
+        normalize_reviewed_metadata({**original, "license_metadata": "Additional restrictions"})[
+            "license"
+        ]
+        == "UNKNOWN"
+    )
+    tampered = {**normalized, "notices": changed}
+    assert any(
+        "reviewed metadata" in issue
+        for issue in verify_inventory({"schema_version": 1, "packages": [tampered]})
+    )
+
+
+def test_composite_packages_are_not_blanket_normalized():
+    from scripts.generate_third_party_licenses import ROOT
+
+    inventory = json.loads((ROOT / "license-inventory.json").read_text(encoding="utf-8"))
+    for package in inventory["packages"]:
+        if package["name"] in {"matplotlib", "reportlab", "pandas", "scipy"}:
+            assert (
+                normalize_reviewed_metadata({**package, "license": "UNKNOWN"})["license"]
+                == "UNKNOWN"
+            )
 
 
 def test_unknown_license_exits_nonzero(tmp_path):

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from scripts.build_native import excluded_native_component
 
 root = Path(SPECPATH).parent
 data = collect_data_files("pharmvalidate")
@@ -16,6 +17,8 @@ if compliance:
         if not document.is_file():
             raise FileNotFoundError(document)
         data.append((str(document), "pharmvalidate/resources/compliance"))
+    data.append((str(root / "src/pharmvalidate/resources/compliance/REDISTRIBUTION.md"),
+                 "pharmvalidate/resources/compliance"))
 # Version lookups must work without a site-packages installation.
 for distribution in ("pharmvalidate", "rdkit", "numpy", "scipy", "scikit-learn", "pydantic",
                      "pandas", "polars", "pyarrow", "openpyxl", "jinja2", "matplotlib",
@@ -26,27 +29,19 @@ analysis = Analysis(
     [str(root / "packaging" / "desktop_entry.py")],
     pathex=[str(root / "src")], datas=data,
     hiddenimports=collect_submodules("pharmvalidate"),
-    excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6.QtVirtualKeyboard"],
+    excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6.QtVirtualKeyboard", "readline"],
     runtime_hooks=[str(runtime_hook)] if runtime_hook.exists() else [],
 )
 # Qt's platform hook discovers this unused GPLv3/commercial plugin even when
 # the Python binding is excluded. Keep the application's ordinary native input
 # handling; do not bundle Virtual Keyboard implicitly under an LGPL assumption.
-_virtual_keyboard_binaries = (
-    "qt6virtualkeyboard.", "libqt6virtualkeyboard.",
-    "qtvirtualkeyboardplugin.", "libqtvirtualkeyboardplugin.",
-)
-def _excluded_virtual_keyboard(entry):
+def _excluded_native_component(entry):
     names = (entry[0], entry[1]) if entry[2] == "SYMLINK" else (entry[0],)
-    return any(
-        name.replace("\\", "/").rsplit("/", 1)[-1].lower().startswith(
-            _virtual_keyboard_binaries
-        ) for name in names
-    )
+    return any(excluded_native_component(name) for name in names)
 
-bundle_binaries = [entry for entry in analysis.binaries if not _excluded_virtual_keyboard(entry)]
+bundle_binaries = [entry for entry in analysis.binaries if not _excluded_native_component(entry)]
 # Linux shared-library aliases can be DATA/SYMLINK entries, not only binaries.
-bundle_data = [entry for entry in analysis.datas if not _excluded_virtual_keyboard(entry)]
+bundle_data = [entry for entry in analysis.datas if not _excluded_native_component(entry)]
 archive = PYZ(analysis.pure)
 executable = EXE(archive, analysis.scripts, [], exclude_binaries=True,
                  name="PharmValidate", console=True, upx=False,
