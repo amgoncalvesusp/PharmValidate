@@ -29,12 +29,15 @@ class _Request:
 
 class ValidationFlow(QObject):
     finished = Signal(object, object)
+    readiness_changed = Signal(bool)
 
     def __init__(self, window: Any) -> None:
         super().__init__(window)
         self.window = window
         self.executor: Callable[[Path, Any], Any] = _execute
         self.restorer: Callable[[Path, str], Any] = _restore
+        self.threshold_reviser: Callable[..., Any] = _revise_threshold
+        self.scoring_policy: Any = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="validation")
         self._restore_pool = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="restore-validation"
@@ -96,7 +99,27 @@ class ValidationFlow(QObject):
         self.clear_views()
         self._sync_button()
         self.window.set_status("Calculating and saving validation results…")
-        future = self._pool.submit(self.executor, session.root, self._imported)
+        options = {"scoring_policy": self.scoring_policy} if self.executor is _execute else {}
+        future = self._pool.submit(self.executor, session.root, self._imported, **options)
+        future.add_done_callback(lambda result: self._finished(request, result))
+
+    def revise_threshold(self, threshold: Any) -> None:
+        manager = self.window.project_manager
+        if self._busy or self._restoring or self._closed or not manager.flush_autosave():
+            raise RuntimeError("Wait for the current operation before changing the threshold.")
+        session = manager.session
+        context = manager.active_context()
+        if session is None or context is None:
+            raise RuntimeError("No saved validation run is selected.")
+        self.report_evidence(session, context[1])
+        self._invalidate()
+        request = self._request("threshold", session)
+        self._execution = request
+        self._busy = True
+        self.readiness_changed.emit(False)
+        self._sync_button()
+        self.window.set_status("Saving classification threshold as a new analysis revision…")
+        future = self._pool.submit(self.threshold_reviser, session, context[1], threshold)
         future.add_done_callback(lambda result: self._finished(request, result))
 
     def _finished(self, identity: object, future: Future[Any]) -> None:
@@ -117,7 +140,7 @@ class ValidationFlow(QObject):
         }
         if self._closed:
             return
-        if request.operation == "execute":
+        if request.operation in ("execute", "threshold"):
             if request != self._execution:
                 return
             self._execution = None
@@ -132,6 +155,7 @@ class ValidationFlow(QObject):
             return
         if isinstance(result, Exception):
             self.window.set_status(f"Validation could not be completed: {result}")
+            self.readiness_changed.emit(self._ready_binding is not None)
             return
         if result is None:
             return
@@ -162,7 +186,12 @@ class ValidationFlow(QObject):
         self._ready_context = (_identity(result.session), result.run_id)
         self._ready_binding = result.report_binding
         workspace.open_tool_page("validation")
-        workspace.tool_widget("validation").show_validation(result.workspace_command)
+        validation = workspace.tool_widget("validation")
+        validation.set_export_context(
+            project_id=str(result.session.manifest.metadata.project_id), run_id=result.run_id
+        )
+        validation.set_threshold_publisher(self.revise_threshold)
+        validation.show_validation(result.workspace_command)
         self.window.report_exporter.bind_evidence(result.report_binding)
         if result.plot_source is not None:
             workspace.open_tool_page("plot_editor")
@@ -171,10 +200,12 @@ class ValidationFlow(QObject):
             )
             workspace.open_tool_page("validation")
         self.window.set_status(f"Validation run {result.run_id} saved. Reports are ready.")
+        self.readiness_changed.emit(True)
 
     def clear_views(self) -> None:
         self._ready_binding = None
         self._ready_context = None
+        self.readiness_changed.emit(False)
         self.window.report_exporter.clear_evidence()
         for tool_id in ("validation", "plot_editor"):
             self.window.workspace.discard_tool_page(tool_id)
@@ -242,6 +273,9 @@ class ValidationFlow(QObject):
                 and current is not None
                 and _identity(current) == self._source_project
             )
+        self.readiness_changed.emit(
+            self._ready_binding is not None and not self._busy and not self._restoring
+        )
 
     def report_evidence(self, session: Any, run_id: str) -> Any:
         if run_id not in session.manifest.settings.get("validation_runs", {}):
@@ -307,11 +341,14 @@ class ValidationFlow(QObject):
             dialog.accept()
 
 
-def _execute(root: Path, imported: Any) -> Any:
+def _execute(root: Path, imported: Any, *, scoring_policy: Any = None) -> Any:
     module = import_module("pharmvalidate.application.validation_run")
     collapse = import_module("pharmvalidate.validation.collapse")
     return module.execute_validation_run(
-        root, imported, aggregation_policy=collapse.AggregationPolicy()
+        root,
+        imported,
+        aggregation_policy=collapse.AggregationPolicy(),
+        scoring_policy=scoring_policy,
     )
 
 
@@ -322,6 +359,11 @@ def _identity(session: Any) -> tuple[Path, str]:
 def _restore(root: Path, run_id: str) -> Any:
     module = import_module("pharmvalidate.application.validation_run")
     return module.reopen_validation_run(root, run_id)
+
+
+def _revise_threshold(session: Any, run_id: str, threshold: Any) -> Any:
+    module = import_module("pharmvalidate.application.validation_run")
+    return module.revise_validation_threshold(session, run_id, threshold)
 
 
 def stored_report_evidence(session: Any, run_id: str) -> Any:

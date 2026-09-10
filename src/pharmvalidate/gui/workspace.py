@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal, Protocol
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
     QPushButton,
     QStackedWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +32,7 @@ ToolId = Literal[
     "validation",
     "plot_editor",
     "report_generator",
+    "scaffold_audit",
 ]
 ToolModuleId = Literal[
     "chemistry.convert",
@@ -99,10 +101,13 @@ _TOOL_SPECS = (
     _ToolSpec("validation", "Validation", "validationButton", "validation.roc"),
     _ToolSpec("plot_editor", "Plot Editor", "plotEditorButton", "reporting.figures"),
     _ToolSpec("report_generator", "Report Generator", "reportGeneratorButton", "reporting.report"),
+    _ToolSpec("scaffold_audit", "Scaffold Audit", "scaffoldAuditButton", None),
 )
 
 
 class Workspace(QWidget):
+    demo_requested = Signal()
+    guided_requested = Signal()
     navigation_requested = Signal(object)
     tool_launch_requested = Signal(object)
     status_changed = Signal(str)
@@ -123,10 +128,44 @@ class Workspace(QWidget):
         self._pages.setObjectName("workspacePages")
         self._pages.addWidget(self._build_home_page())
         self._pages.addWidget(self._build_tool_launcher())
+        from .about import about_widget
+        from .guided_workflow import GuidedWorkflow
+
+        self._about_page = about_widget(self._pages)
+        self._pages.addWidget(self._about_page)
+        self.tabs = QTabBar(self)
+        self.tabs.setObjectName("workspaceNavigationTabs")
+        for title in ("Início", "Análise guiada", "Ferramentas", "Sobre"):
+            self.tabs.addTab(title)
+        self.tabs.currentChanged.connect(self._navigate_tab)
+        self.guide = GuidedWorkflow(self)
+        self.guide.hide()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
+        layout.addWidget(self.tabs)
+        layout.addWidget(self.guide)
         layout.addWidget(self._pages)
+
+    def _select_tab(self, index: int) -> None:
+        with QSignalBlocker(self.tabs):
+            self.tabs.setCurrentIndex(index)
+        self.guide.setVisible(index == 1)
+
+    def _navigate_tab(self, index: int) -> None:
+        if index == 0:
+            self.show_home()
+        elif index == 1:
+            self.begin_guided()
+        elif index == 2:
+            self.show_tool_launcher()
+        else:
+            self._select_tab(3)
+            self._pages.setCurrentWidget(self._about_page)
+
+    def begin_guided(self) -> None:
+        self._select_tab(1)
+        self.guided_requested.emit()
 
     @property
     def is_shutdown(self) -> bool:
@@ -147,10 +186,12 @@ class Workspace(QWidget):
             self.status_changed.emit(f"Selected: {spec.label}")
 
     def show_tool_launcher(self) -> None:
+        self._select_tab(2)
         self._pages.setCurrentIndex(1)
         self.status_changed.emit("Choose an individual tool")
 
     def show_home(self) -> None:
+        self._select_tab(0)
         self._pages.setCurrentIndex(0)
         self.status_changed.emit("Ready")
 
@@ -210,7 +251,25 @@ class Workspace(QWidget):
         title = QLabel("PharmValidate", page)
         title.setObjectName("homeTitle")
         layout.addWidget(title)
+        guidance = QLabel(
+            "Valide resultados farmacofóricos, entenda limitações e exporte evidências.\n"
+            "Primeira vez? Comece pela análise guiada; "
+            "use ferramentas individuais quando precisar.",
+            page,
+        )
+        guidance.setWordWrap(True)
+        layout.addWidget(guidance)
+        guided = QPushButton("Nova análise guiada", page)
+        guided.setObjectName("guidedStartButton")
+        guided.clicked.connect(self.begin_guided)
+        layout.addWidget(guided)
+        demo = QPushButton("Explorar exemplo sintético", page)
+        demo.setObjectName("guidedDemoButton")
+        demo.clicked.connect(self.demo_requested.emit)
+        layout.addWidget(demo)
         for spec in _NAVIGATION_SPECS:
+            if spec.destination not in ("open_project", "run_tool"):
+                continue
             button = QPushButton(spec.label, page)
             button.setObjectName(spec.object_name)
             button.clicked.connect(partial(self.request_navigation, spec.destination))
@@ -233,7 +292,7 @@ class Workspace(QWidget):
         back_button = QPushButton("Back", page)
         back_button.setObjectName("toolLauncherBackButton")
         back_button.clicked.connect(self.show_home)
-        layout.addWidget(back_button, 4, 0, 1, 3)
+        layout.addWidget(back_button, 1 + (len(_TOOL_SPECS) + 2) // 3, 0, 1, 3)
         return page
 
 

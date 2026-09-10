@@ -32,6 +32,7 @@ TOOL_ENTRIES = (
     "Validation",
     "Plot Editor",
     "Report Generator",
+    "Scaffold Audit",
 )
 
 

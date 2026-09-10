@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from importlib.resources import files
 from pathlib import Path
 from typing import Protocol, cast
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
@@ -47,6 +48,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setObjectName("mainWindow")
         self.setWindowTitle("PharmValidate")
+        self.setWindowIcon(
+            QIcon(str(files("pharmvalidate").joinpath("resources/icons/pharmvalidate.svg")))
+        )
         self.resize(960, 640)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
@@ -78,6 +82,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_status_area()
         self._connect_workspace()
+        self._connect_guide()
 
     def set_job_progress(self, *, completed: int, total: int, message: str = "") -> None:
         if isinstance(completed, bool) or isinstance(total, bool):
@@ -167,8 +172,9 @@ class MainWindow(QMainWindow):
         for kind, text, name in (
             ("pdf", "Export &PDF Report", "exportPdfReportAction"),
             ("html", "Export Self-contained &HTML", "exportHtmlReportAction"),
-            ("workbook", "Export Full &Workbook", "exportWorkbookAction"),
+            ("workbook", "Export Validation &Workbook", "exportWorkbookAction"),
             ("methods", "Export &Methods Text", "exportMethodsTextAction"),
+            ("package", "Exportar análise completa (ZIP)", "exportValidationPackageAction"),
         ):
             action = _action(text, name, "", self)
             action.triggered.connect(
@@ -212,6 +218,7 @@ class MainWindow(QMainWindow):
             self._actions["report_html"],
             self._actions["report_workbook"],
             self._actions["report_methods"],
+            self._actions["report_package"],
         )
 
         help_menu = self.menuBar().addMenu("&Help")
@@ -225,7 +232,7 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("Navigation", self)
         toolbar.setObjectName("navigationToolBar")
         toolbar.setMovable(False)
-        for name in ("new", "open", "tool", "import"):
+        for name in ("save", "portable", "help"):
             toolbar.addAction(self._actions[name])
         self.addToolBar(toolbar)
 
@@ -239,7 +246,11 @@ class MainWindow(QMainWindow):
         report_dock.setWidget(self.report_exporter)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, report_dock)
         self.tabifyDockWidget(project_dock, report_dock)
-        project_dock.raise_()
+        project_dock.hide()
+        report_dock.hide()
+        view_menu = self.menuBar().addMenu("&View")
+        view_menu.addAction(project_dock.toggleViewAction())
+        view_menu.addAction(report_dock.toggleViewAction())
 
     def _build_status_area(self) -> None:
         status_bar = QStatusBar(self)
@@ -278,8 +289,7 @@ class MainWindow(QMainWindow):
         elif destination == "open_project":
             self.project_manager.open_destination_requested.emit()
         elif destination == "import_results":
-            self.workspace.open_tool_page("result_import")
-            self.validation_flow.attach(self.workspace.tool_widget("result_import"))
+            self._open_result_import()
         elif destination == "help":
             from .support_dialogs import open_help
 
@@ -301,13 +311,96 @@ class MainWindow(QMainWindow):
         try:
             self.workspace.open_tool_page(tool_id)
             if tool_id == "result_import":
-                self.validation_flow.attach(self.workspace.tool_widget(tool_id))
+                self._attach_result_import()
             elif tool_id in ("molecular_conversion", "conformers"):
                 self.chemistry_flow.attach(tool_id, self.workspace.tool_widget(tool_id))
             elif tool_id in ("dataset", "active_selection", "decoy_audit"):
                 self.dataset_flow.attach(self.workspace.tool_widget(tool_id), tool_id)
         except Exception as error:
             self.set_status(f"Could not open tool: {error}")
+
+    def _connect_guide(self) -> None:
+        guide = self.workspace.guide
+        self.workspace.guided_requested.connect(self._begin_guided)
+        self.workspace.demo_requested.connect(self._start_demo)
+        guide.import_requested.connect(self._open_result_import)
+        guide.configure_requested.connect(self._configure_validation)
+        guide.validate_requested.connect(self.validation_flow.run)
+        guide.plot_requested.connect(lambda: self.workspace.open_tool_page("plot_editor"))
+        guide.export_requested.connect(self._show_reports)
+        self.project_manager.project_changed.connect(lambda _session: self._sync_guide())
+        self.validation_flow.readiness_changed.connect(lambda _ready: self._sync_guide())
+
+    def _begin_guided(self) -> None:
+        if self.project_manager.session is None:
+            self._create_from_dialog()
+        if self.project_manager.session is not None:
+            if self.validation_flow._ready_binding is not None:
+                self.workspace.open_tool_page("validation")
+            else:
+                self._open_result_import()
+        self._sync_guide()
+
+    def _start_demo(self) -> None:
+        request = self._dialog_provider.create_project()
+        if request is None:
+            return
+        root, name, description = request
+        session = self.project_manager.create_project(root, name=name, description=description)
+        if session is None:
+            return
+        self.workspace.begin_guided()
+        page = self.workspace.tool_widget("result_import")
+        source = files("pharmvalidate").joinpath("resources/demo_results.csv")
+        if page.import_crossminer(Path(str(source)), "Fit"):
+            self.workspace.guide.status.setText(
+                "Exemplo sintético: 2 ativos e 2 decoys. Confira dados e clique Validar. "
+                "Não representa evidência experimental."
+            )
+
+    def _open_result_import(self) -> None:
+        self.workspace.open_tool_page("result_import")
+        self._attach_result_import()
+
+    def _attach_result_import(self) -> None:
+        page = self.workspace.tool_widget("result_import")
+        self.validation_flow.attach(page)
+        if not page.property("guideAttached"):
+            page.import_completed.connect(lambda _outcome: self._sync_guide())
+            page.setProperty("guideAttached", True)
+
+    def _sync_guide(self) -> None:
+        flow = self.validation_flow
+        session = self.project_manager.session
+        button = flow._button
+        self.workspace.guide.update_state(
+            project=session is not None,
+            can_validate=button is not None and button.isEnabled(),
+            ready=flow._ready_binding is not None and not flow._busy and not flow._restoring,
+            has_roc=(
+                "plot_editor" in self.workspace._tool_pages
+                and self.workspace.tool_widget("plot_editor").has_source
+            ),
+        )
+        self.setWindowTitle(
+            "PharmValidate"
+            if session is None
+            else f"PharmValidate — {session.manifest.metadata.name}"
+        )
+
+    def _configure_validation(self) -> None:
+        from .guided_workflow import configure_validation
+
+        policy = configure_validation(self, self.validation_flow.scoring_policy)
+        if policy is not None:
+            self.validation_flow.scoring_policy = policy
+            self.set_status("Configuração salva para a próxima validação.")
+
+    def _show_reports(self) -> None:
+        dock = self.findChild(QDockWidget, "reportExportDock")
+        if dock is not None:
+            dock.show()
+            dock.raise_()
 
     def _create_from_dialog(self) -> None:
         request = self._dialog_provider.create_project()
@@ -334,7 +427,36 @@ class MainWindow(QMainWindow):
     def _report_from_dialog(self, kind: str) -> None:
         destination = self._dialog_provider.report_destination(kind)
         if destination is not None:
-            self.report_exporter.export_report(kind, destination)
+            if kind == "package":
+                self.export_validation_package(destination)
+            else:
+                self.report_exporter.export_report(kind, destination)
+
+    def export_validation_package(self, destination: Path) -> Path | None:
+        from pharmvalidate.application.validation_package import export_validation_package
+
+        try:
+            session = self.project_manager.session
+            context = self.project_manager.active_context()
+            if session is None or context is None:
+                raise ValueError("Selecione uma validação concluída para exportar.")
+            binding = self.validation_flow.report_evidence(session, context[1])
+            if binding is None:
+                raise ValueError("Aguarde a conclusão da validação selecionada.")
+            editor = (
+                self.workspace.tool_widget("plot_editor")
+                if "plot_editor" in self.workspace._tool_pages
+                else None
+            )
+            document = (
+                None if editor is None or not editor.has_source else editor.current_document()
+            )
+            result = export_validation_package(binding, destination, document)
+        except Exception as error:
+            self.set_status(f"Não foi possível exportar: {str(error)[:240]}")
+            return None
+        self.set_status(f"Análise exportada: {result}")
+        return result
 
     def _request_navigation(self, destination: str) -> None:
         self.workspace.request_navigation(_as_destination(destination))
@@ -412,6 +534,7 @@ class _QtLifecycleDialogs:
             "html": "HTML reports (*.html)",
             "workbook": "Excel workbooks (*.xlsx)",
             "methods": "Methods text (*.md *.txt)",
+            "package": "Validation package (*.zip)",
         }
         selected, _filter = QFileDialog.getSaveFileName(
             self._parent, "Export report", filter=filters[kind]

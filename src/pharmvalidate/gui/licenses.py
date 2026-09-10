@@ -114,6 +114,9 @@ class AboutDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"PharmValidate {__version__}", self))
         tabs = QTabWidget(self)
+        from .about import about_widget
+
+        tabs.addTab(about_widget(tabs), "Sobre")
         for title, text, name in (
             ("Software citation", content.citation_text, "softwareCitationText"),
             ("Software license", content.license_text, "softwareLicenseText"),

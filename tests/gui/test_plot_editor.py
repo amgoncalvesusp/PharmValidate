@@ -155,6 +155,134 @@ def test_unedited_controls_preserve_the_complete_base_specification(qapp: QAppli
     _dispose(editor, qapp)
 
 
+def test_typography_controls_and_editable_document_roundtrip(qapp, tmp_path):
+    editor = PlotEditor(service=FakePlotService())
+    assert editor.load_plot(PlotSource.roc(_roc_result()), _spec())
+    for name, text in (
+        ("plotTitle", "My ROC"),
+        ("plotFontFamily", "DejaVu Serif"),
+        ("plotXAxisLabel", "FPR"),
+        ("plotYAxisLabel", "TPR"),
+    ):
+        _line(editor, name).setText(text)
+    for name, value in (
+        ("plotFontSize", 13),
+        ("plotTitleFontSize", 18),
+        ("plotTickFontSize", 10),
+        ("plotLegendFontSize", 11),
+    ):
+        _double(editor, name).setValue(value)
+    _select(editor, "plotLineStyle", "dashed")
+    grid = editor.findChild(QCheckBox, "plotGridVisible")
+    assert grid is not None
+    grid.setChecked(True)
+    spec = editor.current_specification()
+    assert (spec.title, spec.font_family, spec.font_size) == ("My ROC", "DejaVu Serif", 13)
+    assert (spec.title_font_size, spec.tick_font_size, spec.legend.font_size) == (18, 10, 11)
+    assert spec.x_axis.label == "FPR" and spec.y_axis.label == "TPR"
+    assert spec.grid_visible and spec.line.style.value == "dashed"
+    path = tmp_path / "roc.pharmplot.json"
+    assert editor.save_document(path) == path
+    reopened = PlotEditor(service=FakePlotService())
+    assert reopened.open_document(path)
+    assert reopened.current_specification() == spec
+    assert reopened._source == editor._source
+    _dispose(editor, qapp)
+    _dispose(reopened, qapp)
+
+
+def test_editable_plot_document_rejects_untrusted_payloads(qapp, tmp_path):
+    from pharmvalidate.application.plot_documents import load_plot_document
+
+    path = tmp_path / "bad.json"
+    for content in (
+        '{"schema_version":"1","schema_version":"2"}',
+        '{"x":NaN}',
+        "[" * 100 + "0" + "]" * 100,
+    ):
+        path.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_plot_document(path)
+
+
+@pytest.mark.parametrize("kind", tuple(PlotType))
+def test_all_plot_documents_roundtrip_with_validated_evidence(qapp, tmp_path, kind):
+    from pharmvalidate.application.plot_documents import (
+        PlotDocument,
+        load_plot_document,
+        save_plot_document,
+    )
+    from pharmvalidate.validation.enrichment import calculate_enrichment
+    from pharmvalidate.validation.pr import run_pr_analysis
+
+    data = _validation_input()
+    source = {
+        PlotType.ROC: PlotSource.roc(_roc_result()),
+        PlotType.PR: PlotSource.precision_recall(run_pr_analysis(data)),
+        PlotType.ENRICHMENT: PlotSource.enrichment({"model": calculate_enrichment(data)}),
+        PlotType.SCORE_DISTRIBUTION: PlotSource.score_distribution({"model": data}),
+    }[kind]
+    document = PlotDocument(source, get_plot_preset("publication_single_column", kind))
+    path = save_plot_document(document, tmp_path / "plot.json")
+    assert load_plot_document(path) == document
+    with pytest.raises(FileExistsError):
+        save_plot_document(document, path)
+    assert load_plot_document(path) == document
+
+
+def test_plot_document_size_limit_and_tampered_result(qapp, tmp_path, monkeypatch):
+    import json
+
+    from pharmvalidate.application import plot_documents as documents
+
+    path = tmp_path / "plot.json"
+    documents.save_plot_document(
+        documents.PlotDocument(PlotSource.roc(_roc_result()), _spec()), path
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["source"]["requested_direction_auc"] = 0.1
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        documents.load_plot_document(path)
+    monkeypatch.setattr(documents, "MAX_DOCUMENT_BYTES", 1)
+    with pytest.raises(ValueError, match="20 MiB"):
+        documents.load_plot_document(path)
+
+
+def test_export_uses_file_dialog_when_destination_empty(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    service = FakePlotService()
+    editor = PlotEditor(service=service)
+    editor.load_plot(PlotSource.roc(_roc_result()), _spec())
+    path = tmp_path / "curve.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(path), ""))
+    editor._export_from_panel()
+    assert service.export_commands[-1].destination == path
+    assert service.export_commands[-1].overwrite
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: ("", ""))
+    editor._export_from_panel()
+    assert len(service.export_commands) == 1
+    _dispose(editor, qapp)
+
+
+def test_compact_plot_editor_keeps_preview_beside_concise_controls(qapp):
+    editor = PlotEditor(service=FakePlotService())
+    assert editor.load_plot(PlotSource.roc(_roc_result()), _spec())
+    editor.resize(880, 300)
+    editor.show()
+    qapp.processEvents()
+    title = _line(editor, "plotTitle")
+    preview = _label(editor, "plotPreviewImage")
+    assert editor.height() <= 320
+    assert (
+        preview.mapTo(editor, preview.rect().topLeft()).x()
+        > title.mapTo(editor, title.rect().topLeft()).x()
+    )
+    assert _double(editor, "plotFontSize").text() == "8"
+    _dispose(editor, qapp)
+
+
 def test_axis_ticks_are_deterministic_and_only_include_a_coherent_upper_endpoint() -> None:
     assert generate_axis_ticks(0.0, 1.0, 0.3) == (0.0, 0.3, 0.6, 0.9)
     assert generate_axis_ticks(-0.25, 1.25, 0.5) == (-0.25, 0.25, 0.75, 1.25)

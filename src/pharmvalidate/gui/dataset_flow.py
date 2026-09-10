@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
@@ -12,9 +13,11 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QLabel,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTabWidget,
     QVBoxLayout,
@@ -55,6 +58,8 @@ class DatasetToolPanel(QGroupBox):
         self._action = "audit"
         self._closed = False
         self.busy = False
+        self._snapshot: Any = None
+        self._pending_command: Any = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dataset-tool")
         pool = self._pool
         self.destroyed.connect(lambda: pool.shutdown(wait=False, cancel_futures=True))
@@ -78,8 +83,20 @@ class DatasetToolPanel(QGroupBox):
         self._build_audit_policy()
         self._build_selection_policy()
         self._build_decoy_policy()
+        self._export = QPushButton("Export complete results…", self)
+        self._export.setObjectName("datasetExportButton")
+        self._export.setEnabled(False)
+        self._export.clicked.connect(self._choose_export)
         layout.addWidget(self._run)
+        layout.addWidget(self._export)
         layout.addWidget(self._status)
+        for combo in self._policies.findChildren(QComboBox):
+            combo.currentIndexChanged.connect(self._invalidate_export)
+        for check in self._policies.findChildren(QCheckBox):
+            check.toggled.connect(self._invalidate_export)
+        for spin in self._policies.findChildren(QDoubleSpinBox):
+            spin.valueChanged.connect(self._invalidate_export)
+        self._diversity_count.valueChanged.connect(self._invalidate_export)
         self.choose_tool(tool_id)
 
     def choose_tool(self, tool_id: str) -> None:
@@ -88,7 +105,10 @@ class DatasetToolPanel(QGroupBox):
             "active_selection": ("select_actives", "Select actives", 1),
             "decoy_audit": ("decoys", "Audit decoys", 2),
         }
-        self._action, text, index = choices[tool_id]
+        action, text, index = choices[tool_id]
+        if action != self._action:
+            self._invalidate_export()
+        self._action = action
         self._run.setText(text)
         self._policies.setCurrentIndex(index)
         for tab in range(3):
@@ -127,6 +147,8 @@ class DatasetToolPanel(QGroupBox):
             self._status.setText(str(error))
             return
         self.busy = True
+        self._invalidate_export()
+        self._pending_command = command
         self._run.setEnabled(False)
         self._import.setEnabled(False)
         self._policies.setEnabled(False)
@@ -157,6 +179,14 @@ class DatasetToolPanel(QGroupBox):
                 "activity_unit_field": fields["activity_unit"],
                 "assay_type_field": fields["assay_type"],
                 "activity_scale_field": fields["activity_scale"],
+                "descriptor_subset": [
+                    name for name, check in self._descriptor_checks.items() if check.isChecked()
+                ],
+                "diversity_count": (
+                    self._diversity_count.value() if self._use_diversity.isChecked() else None
+                ),
+                "standard_scale": self._standard_scale.isChecked(),
+                "unique_experimental_activity": self._unique_activity.isChecked(),
             },
             decoy_policy={name: spin.value() for name, spin in self._decoy_controls.items()},
         )
@@ -181,6 +211,13 @@ class DatasetToolPanel(QGroupBox):
         if isinstance(result, Exception):
             self._status.setText(f"Dataset operation failed: {result}")
             return
+        try:
+            current_command = self._command()
+        except ValueError:
+            current_command = None
+        if self._pending_command is None or self._pending_command != current_command:
+            self._status.setText("Configuration changed; run again to obtain current results.")
+            return
         if result.decoys is not None:
             accepted = self._page.show_results(result.decoys)
         else:
@@ -192,6 +229,38 @@ class DatasetToolPanel(QGroupBox):
             if accepted
             else "Dataset evidence could not be displayed."
         )
+        if accepted:
+            module = import_module("pharmvalidate.application.dataset_tools")
+            self._snapshot = module.dataset_result_snapshot(self._pending_command, result)
+            self._export.setEnabled(True)
+
+    def _invalidate_export(self, *_args: Any) -> None:
+        if self._snapshot is not None:
+            self._status.setText("Input or configuration changed. Run again before exporting.")
+        self._snapshot = None
+        self._export.setEnabled(False)
+
+    def _choose_export(self) -> None:
+        if self._snapshot is None or self.busy or self._closed:
+            return
+        filename, selected = QFileDialog.getSaveFileName(
+            self,
+            "Export complete results",
+            "dataset-results.json",
+            "Complete JSON (*.json);;Excel workbook (*.xlsx);;CSV tables bundle (*.zip)",
+        )
+        if not filename:
+            return
+        destination = Path(filename)
+        if not destination.suffix:
+            suffix = ".xlsx" if "xlsx" in selected else ".zip" if "zip" in selected else ".json"
+            destination = destination.with_suffix(suffix)
+        try:
+            module = import_module("pharmvalidate.application.result_exports")
+            module.export_result(self._snapshot, destination)
+            self._status.setText(f"Complete results exported to {destination}")
+        except Exception as error:
+            self._status.setText(f"Export failed: {error}")
 
     def shutdown(self) -> None:
         self._closed = True
@@ -233,6 +302,7 @@ class DatasetToolPanel(QGroupBox):
         return unavailable
 
     def _clear_results(self) -> None:
+        self._invalidate_export()
         for table in self._page.findChildren(QTableWidget):
             table.setRowCount(0)
         for name in (
@@ -299,15 +369,49 @@ class DatasetToolPanel(QGroupBox):
         self._fraction = _spin(page, "datasetTopFraction", 0.01, 1, 1)
         form.addRow(self._use_cutoff, self._cutoff)
         form.addRow(self._use_fraction, self._fraction)
+        self._use_cutoff.toggled.connect(
+            lambda enabled: self._use_fraction.setChecked(False) if enabled else None
+        )
+        self._use_fraction.toggled.connect(
+            lambda enabled: self._use_cutoff.setChecked(False) if enabled else None
+        )
+        self._build_diversity_policy(form, page)
         note = QLabel(
             "Uses experimental active labels. Concentrations require source units; an absent scale "
             "column means concentration. Explicit negative_log_molar values require no unit. "
-            "No descriptor or diversity filters are applied.",
+            "Diversity uses the selected descriptors, not fingerprint similarity. "
+            "No descriptor range filters are applied.",
             page,
         )
         note.setWordWrap(True)
         form.addRow(note)
         self._policies.addTab(page, "Active selection policy")
+
+    def _build_diversity_policy(self, form: QFormLayout, page: QWidget) -> None:
+        self._unique_activity = QCheckBox("Require unique experimental activity", page)
+        self._unique_activity.setObjectName("datasetUniqueActivity")
+        form.addRow(self._unique_activity)
+        self._use_diversity = QCheckBox("Select a diverse subset (farthest-first)", page)
+        self._use_diversity.setObjectName("datasetUseDiversity")
+        self._diversity_count = QSpinBox(page)
+        self._diversity_count.setObjectName("datasetDiversityCount")
+        self._diversity_count.setRange(1, 1_000_000)
+        self._diversity_count.setValue(100)
+        form.addRow(self._use_diversity, self._diversity_count)
+        self._standard_scale = QCheckBox("Standardize descriptor scales before diversity", page)
+        self._standard_scale.setObjectName("datasetStandardScale")
+        form.addRow(self._standard_scale)
+        descriptors = import_module("pharmvalidate.chemistry.descriptors")
+        self._descriptor_checks: dict[str, QCheckBox] = {}
+        group = QGroupBox("Diversity descriptors (choose at least one)", page)
+        layout = QGridLayout(group)
+        for index, descriptor in enumerate(descriptors.DescriptorName):
+            check = QCheckBox(descriptor.value.replace("_", " "), group)
+            check.setObjectName("datasetDescriptor_" + descriptor.value)
+            check.setToolTip(descriptors.DESCRIPTOR_DEFINITIONS[descriptor.value])
+            layout.addWidget(check, index // 3, index % 3)
+            self._descriptor_checks[descriptor.value] = check
+        form.addRow(group)
 
     def _build_decoy_policy(self) -> None:
         page = QWidget(self)

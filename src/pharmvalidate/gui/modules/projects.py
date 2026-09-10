@@ -9,8 +9,8 @@ from typing import Any, Protocol
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
+    QGridLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QTableWidget,
@@ -283,23 +283,29 @@ class ProjectManagerModule(QWidget):
         history = QGroupBox("Run history", self)
         history_layout = QVBoxLayout(history)
         history_layout.addWidget(self._history)
-        buttons = QHBoxLayout()
-        for text, name, callback in (
-            ("Create", "projectCreateButton", self.create_destination_requested.emit),
-            ("Open", "projectOpenButton", self.open_destination_requested.emit),
-            ("Save", "projectSaveButton", self.save_project),
+        buttons = QGridLayout()
+        for index, (text, name, callback) in enumerate(
             (
-                "Save Portable Copy/Bundle",
-                "savePortableCopyButton",
-                self.portable_copy_destination_requested.emit,
-            ),
-            ("Duplicate analysis", "duplicateAnalysisButton", self.duplicate_analysis),
-            ("Resume interrupted job", "resumeInterruptedJobButton", self.resume_interrupted_job),
+                ("Create", "projectCreateButton", self.create_destination_requested.emit),
+                ("Open", "projectOpenButton", self.open_destination_requested.emit),
+                ("Save", "projectSaveButton", self.save_project),
+                (
+                    "Save Portable Copy/Bundle",
+                    "savePortableCopyButton",
+                    self.portable_copy_destination_requested.emit,
+                ),
+                ("Duplicate analysis", "duplicateAnalysisButton", self.duplicate_analysis),
+                (
+                    "Resume interrupted job",
+                    "resumeInterruptedJobButton",
+                    self.resume_interrupted_job,
+                ),
+            )
         ):
             button = QPushButton(text, history)
             button.setObjectName(name)
             button.clicked.connect(lambda checked=False, operation=callback: operation())
-            buttons.addWidget(button)
+            buttons.addWidget(button, index // 2, index % 2)
         history_layout.addLayout(buttons)
         layout.addWidget(history)
 

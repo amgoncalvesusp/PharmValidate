@@ -10,18 +10,22 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QPixmap
+from PySide6.QtGui import QCloseEvent, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -149,6 +153,50 @@ class PlotEditor(QWidget):
         self.data_export_completed.emit(str(outcome.path))
         return outcome.path
 
+    @property
+    def has_source(self) -> bool:
+        return self._source is not None
+
+    def current_document(self) -> Any:
+        from pharmvalidate.application.plot_documents import PlotDocument
+
+        return PlotDocument(self._require_source(), self.current_specification())
+
+    def save_document(self, destination: str | Path, *, overwrite: bool = False) -> Path | None:
+        from pharmvalidate.application.plot_documents import save_plot_document
+
+        try:
+            document = self.current_document()
+            path = save_plot_document(document, destination, overwrite=overwrite)
+        except Exception as error:
+            self._reject(error, "The editable plot could not be saved.")
+            return None
+        self._status.setText(f"Editable plot saved to {path}.")
+        return path
+
+    def open_document(self, path: str | Path) -> bool:
+        from pharmvalidate.application.plot_documents import load_plot_document
+
+        try:
+            document = load_plot_document(path)
+        except Exception as error:
+            return self._reject(error, "The editable plot could not be opened.")
+        return self.load_plot(document.source, document.specification)
+
+    def _document_dialog(self, *, opening: bool) -> None:
+        dialog = QFileDialog.getOpenFileName if opening else QFileDialog.getSaveFileName
+        path, _ = dialog(
+            self,
+            "Open editable plot" if opening else "Save editable plot",
+            "" if opening else "curve.pharmplot.json",
+            "Editable plot (*.json)",
+        )
+        if path:
+            if opening:
+                self.open_document(path)
+            else:
+                self.save_document(path, overwrite=True)  # Qt confirms replacement.
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._disposed = True
         self._revision += 1
@@ -158,14 +206,41 @@ class PlotEditor(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.addWidget(_appearance_group(self))
-        layout.addWidget(_axes_group(self))
-        layout.addWidget(_export_group(self))
-        layout.addWidget(self._preview)
+        tabs = QTabWidget(self)
+        tabs.setAccessibleName("Plot editing sections")
+        for title, group in (
+            ("Appearance", _appearance_group(self)),
+            ("Axes", _axes_group(self)),
+            ("Export", _export_group(self)),
+        ):
+            scroll = QScrollArea(tabs)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(group)
+            tabs.addTab(scroll, title)
+        body = QHBoxLayout()
+        tabs.setMaximumWidth(440)
+        body.addWidget(tabs, 1)
+        body.addWidget(self._preview, 1)
+        layout.addLayout(body, 1)
         layout.addWidget(self._preview_status)
         layout.addWidget(self._status)
 
     def _connect_controls(self) -> None:
+        for name in ("title", "font_family", "x_label", "y_label"):
+            _line_control(self._controls, name).textChanged.connect(self._schedule_preview)
+        for name in ("font_size", "title_font_size", "tick_font_size", "legend_font_size"):
+            _double_control(self._controls, name).valueChanged.connect(self._schedule_preview)
+        for name in ("legend_visible", "grid_visible"):
+            _check_control(self._controls, name).toggled.connect(self._schedule_preview)
+        _combo_control(self._controls, "line_style").currentIndexChanged.connect(
+            self._combo_changed
+        )
+        _button_control(self._controls, "save_document").clicked.connect(
+            lambda: self._document_dialog(opening=False)
+        )
+        _button_control(self._controls, "open_document").clicked.connect(
+            lambda: self._document_dialog(opening=True)
+        )
         for name in ("line_color", "x_minimum", "x_maximum", "x_interval"):
             _line_control(self._controls, name).textChanged.connect(self._schedule_preview)
         for name in ("y_minimum", "y_maximum", "y_interval"):
@@ -227,14 +302,7 @@ class PlotEditor(QWidget):
         if not pixmap.loadFromData(outcome.png_bytes):
             self._reject_preview(revision, ValueError("Preview output is not a readable PNG."))
             return
-        self._preview.setPixmap(
-            pixmap.scaled(
-                480,
-                320,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+        self._preview.show_image(pixmap)
         self._last_preview = outcome
         self._preview_status.setText("Preview updated.")
         self._status.setText("Plot specification updated.")
@@ -251,7 +319,13 @@ class PlotEditor(QWidget):
     def _export_from_panel(self) -> None:
         destination = _line_control(self._controls, "destination").text().strip()
         if not destination:
-            self._reject(ValueError("An export destination is required."), "Export unavailable.")
+            suffix = _combo_control(self._controls, "format").currentData()
+            destination, _ = QFileDialog.getSaveFileName(
+                self, "Export plot", f"curve.{suffix}", f"Plot (*.{suffix})"
+            )
+            if not destination:
+                return
+            self.export_plot(destination, overwrite=True)
             return
         overwrite = _check_control(self._controls, "overwrite").isChecked()
         self.export_plot(destination, overwrite=overwrite)
@@ -259,9 +333,11 @@ class PlotEditor(QWidget):
     def _export_data_from_panel(self) -> None:
         destination = _line_control(self._controls, "data_destination").text().strip()
         if not destination:
-            self._reject(
-                ValueError("A .csv plot-data destination is required."), "Export unavailable."
+            destination, _ = QFileDialog.getSaveFileName(
+                self, "Export plot data", "curve.csv", "CSV (*.csv)"
             )
+            if destination:
+                self.export_plot_data(destination, overwrite=True)
             return
         overwrite = _check_control(self._controls, "overwrite").isChecked()
         self.export_plot_data(destination, overwrite=overwrite)
@@ -306,11 +382,46 @@ def _edit_command(specification: Any, controls: dict[str, QWidget]) -> Any:
         unit=_combo_control(controls, "unit").currentData(),
         export_format=_combo_control(controls, "format").currentData(),
         dpi=_selected_dpi(controls),
+        title=_line_control(controls, "title").text(),
+        font_family=_line_control(controls, "font_family").text(),
+        font_size=_double_control(controls, "font_size").value(),
+        title_font_size=_double_control(controls, "title_font_size").value(),
+        tick_font_size=(
+            None
+            if specification.tick_font_size is None
+            and _double_control(controls, "font_size").value() == specification.font_size
+            and _double_control(controls, "tick_font_size").value() == specification.font_size
+            else _double_control(controls, "tick_font_size").value()
+        ),
+        legend_font_size=_double_control(controls, "legend_font_size").value(),
+        x_label=_line_control(controls, "x_label").text(),
+        y_label=_line_control(controls, "y_label").text(),
+        line_style=_combo_control(controls, "line_style").currentData(),
+        legend_visible=_check_control(controls, "legend_visible").isChecked(),
+        grid_visible=_check_control(controls, "grid_visible").isChecked(),
     )
 
 
 def _controls(parent: QWidget) -> dict[str, QWidget]:
     return {
+        "title": _line("plotTitle", "Figure title", parent),
+        "font_family": _line("plotFontFamily", "Font family", parent),
+        "font_size": _double("plotFontSize", "Axis label size", 0.01, 100, parent),
+        "title_font_size": _double("plotTitleFontSize", "Title size", 0.01, 150, parent),
+        "tick_font_size": _double("plotTickFontSize", "Tick label size", 0.01, 100, parent),
+        "legend_font_size": _double("plotLegendFontSize", "Legend size", 0.01, 100, parent),
+        "x_label": _line("plotXAxisLabel", "X-axis label", parent),
+        "y_label": _line("plotYAxisLabel", "Y-axis label", parent),
+        "line_style": _combo(
+            "plotLineStyle",
+            "Line style",
+            tuple((s, s) for s in ("solid", "dashed", "dashdot", "dotted")),
+            parent,
+        ),
+        "legend_visible": _check("plotLegendVisible", "Show legend", parent),
+        "grid_visible": _check("plotGridVisible", "Show grid", parent),
+        "save_document": _button("plotSaveDocument", "Save editable plot…", parent),
+        "open_document": _button("plotOpenDocument", "Open editable plot…", parent),
         "line_color": _line("plotLineColor", "Line color", parent),
         "line_width": _double("plotLineWidth", "Line width", 0.01, 20.0, parent),
         "x_minimum": _line("plotXAxisMinimum", "X-axis minimum", parent),
@@ -360,8 +471,17 @@ def _appearance_group(editor: PlotEditor) -> QGroupBox:
     group.setAccessibleName("Plot appearance controls")
     form = QFormLayout(group)
     for label, name in (
+        ("Title", "title"),
+        ("Font family", "font_family"),
+        ("Axis label size (pt)", "font_size"),
+        ("Title size (pt)", "title_font_size"),
+        ("Tick label size (pt)", "tick_font_size"),
+        ("Legend size (pt)", "legend_font_size"),
         ("Line color", "line_color"),
         ("Line width", "line_width"),
+        ("Line style", "line_style"),
+        ("", "legend_visible"),
+        ("", "grid_visible"),
         ("Legend position", "legend"),
         ("Width", "width"),
         ("Height", "height"),
@@ -377,6 +497,8 @@ def _axes_group(editor: PlotEditor) -> QGroupBox:
     group.setAccessibleName("Plot axis controls")
     form = QFormLayout(group)
     for label, name in (
+        ("X label", "x_label"),
+        ("Y label", "y_label"),
         ("X minimum", "x_minimum"),
         ("X maximum", "x_maximum"),
         ("X tick interval", "x_interval"),
@@ -407,11 +529,28 @@ def _export_group(editor: PlotEditor) -> QGroupBox:
     for name in ("overwrite", "export_button", "data_button"):
         footer.addWidget(editor._controls[name])
     layout.addLayout(footer)
+    documents = QHBoxLayout()
+    for name in ("save_document", "open_document"):
+        documents.addWidget(editor._controls[name])
+    layout.addLayout(documents)
     return group
 
 
 def _populate_controls(controls: dict[str, QWidget], specification: Any) -> None:
     blockers = [QSignalBlocker(control) for control in controls.values()]
+    for name in ("title", "font_family"):
+        _line_control(controls, name).setText(getattr(specification, name) or "")
+    for name in ("font_size", "title_font_size"):
+        _double_control(controls, name).setValue(getattr(specification, name))
+    _double_control(controls, "tick_font_size").setValue(
+        specification.tick_font_size or specification.font_size
+    )
+    _double_control(controls, "legend_font_size").setValue(specification.legend.font_size)
+    _line_control(controls, "x_label").setText(specification.x_axis.label)
+    _line_control(controls, "y_label").setText(specification.y_axis.label)
+    _set_combo(_combo_control(controls, "line_style"), specification.line.style.value)
+    _check_control(controls, "legend_visible").setChecked(specification.legend.visible)
+    _check_control(controls, "grid_visible").setChecked(specification.grid_visible)
     _line_control(controls, "line_color").setText(specification.line.color)
     _double_control(controls, "line_width").setValue(specification.line.width)
     _double_control(controls, "width").setValue(specification.width)
@@ -480,10 +619,31 @@ def _safe_message(error: Exception, fallback: str) -> str:
     return fallback
 
 
-def _preview_label(parent: QWidget) -> QLabel:
-    label = _label("plotPreviewImage", "Plot preview image", parent)
+class _PreviewLabel(QLabel):
+    _original: QPixmap | None = None
+
+    def show_image(self, pixmap: QPixmap) -> None:
+        self._original = pixmap
+        self.setPixmap(
+            pixmap.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._original is not None:
+            self.show_image(self._original)
+
+
+def _preview_label(parent: QWidget) -> _PreviewLabel:
+    label = _PreviewLabel(parent)
+    _identify(label, "plotPreviewImage", "Plot preview image")
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    label.setMinimumSize(480, 320)
+    label.setMinimumSize(240, 160)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
     label.setText("Preview pending.")
     return label
 
@@ -494,10 +654,15 @@ def _line(name: str, accessible: str, parent: QWidget) -> QLineEdit:
     return widget
 
 
+class _ConciseDoubleSpinBox(QDoubleSpinBox):
+    def textFromValue(self, value: float) -> str:
+        return self.locale().toString(value, "g", 15)
+
+
 def _double(
     name: str, accessible: str, minimum: float, maximum: float, parent: QWidget
 ) -> QDoubleSpinBox:
-    widget = QDoubleSpinBox(parent)
+    widget = _ConciseDoubleSpinBox(parent)
     _identify(widget, name, accessible)
     widget.setRange(minimum, maximum)
     widget.setDecimals(17)

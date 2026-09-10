@@ -11,6 +11,8 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from pharmvalidate.domain.validation import ThresholdResult
+
 OutputFormat = Literal["markdown", "text"]
 EFPercentage = Literal[1, 2, 5, 10]
 HitListMetric = Literal["YA", "GH"]
@@ -180,6 +182,7 @@ class MethodsTextProject(_MethodsModel):
     enrichment: EnrichmentMethods | None = None
     bootstrap: BootstrapMethods | None = None
     hit_list: HitListMethods | None = None
+    threshold: ThresholdResult | None = None
 
     @field_validator("title", mode="before")
     @classmethod
@@ -195,6 +198,7 @@ class MethodsTextProject(_MethodsModel):
             self.enrichment,
             self.bootstrap,
             self.hit_list,
+            self.threshold,
         )
         if not any(module is not None for module in modules):
             raise ValueError("at least one method must have execution evidence.")
@@ -233,11 +237,26 @@ def _build_sections(
         (project.enrichment, _enrichment_section),
         (project.bootstrap, _bootstrap_section),
         (project.hit_list, _hit_list_section),
+        (project.threshold, _threshold_section),
     )
     for config, builder in builders:
         if config is not None:
             sections = (*sections, builder(config, output_format))  # type: ignore[arg-type]
     return sections
+
+
+def _threshold_section(config: ThresholdResult, output_format: OutputFormat) -> _Section:
+    direction = config.roc_result.input_data.score_direction.value
+    body = (
+        f"Classification used the {config.mode.value} score threshold {config.threshold!r} "
+        f"with direction {direction}. The threshold was applied to the same parent-level "
+        "evidence; ranking metrics were not recalculated. "
+        f"Tie-break rule: {config.tie_break_rule}. "
+        f"TP={config.metrics.tp}, FP={config.metrics.fp}, "
+        f"TN={config.metrics.tn}, FN={config.metrics.fn}. "
+        "A threshold optimized on this dataset is exploratory, not an independent validation."
+    )
+    return _Section("Classification threshold", _display_text(body, output_format))
 
 
 def _foundation_section(output_format: OutputFormat) -> _Section:

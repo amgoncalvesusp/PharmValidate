@@ -216,12 +216,19 @@ class PlotSpecification(RevalidatedFrozenModel):
     font_family: str = "DejaVu Sans"
     font_size: float = Field(default=9.0, gt=0, le=100)
     title_font_size: float = Field(default=11.0, gt=0, le=150)
+    tick_font_size: float | None = Field(default=None, gt=0, le=100)
+    grid_visible: bool = False
     annotations: tuple[StatisticalAnnotation, ...] = ()
     background_color: str = "white"
     dpi: int = Field(default=300, ge=72, le=2400)
     export_format: ExportFormat = ExportFormat.PNG
     preset_id: PlotPresetId | None = None
     schema_version: Literal["1"] = PLOT_SPECIFICATION_SCHEMA_VERSION
+
+    @field_validator("tick_font_size", mode="before")
+    @classmethod
+    def _validate_tick_font_size(cls, value: object) -> float | None:
+        return None if value is None else _strict_finite(value, field_name="tick font size")
 
     @field_validator("width", "height", "font_size", "title_font_size", mode="before")
     @classmethod

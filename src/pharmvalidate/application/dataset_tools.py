@@ -22,6 +22,7 @@ from pharmvalidate.domain.datasets import (
 from pharmvalidate.domain.ids import FrozenDomainModel
 
 from .commands import DecoyAuditCommand, run_decoy_audit_command
+from .result_exports import ResultExportSnapshot
 
 
 class DatasetToolCommand(FrozenDomainModel):
@@ -74,3 +75,41 @@ def execute_dataset_tool(command: DatasetToolCommand) -> DatasetToolOutcome:
         )
     )
     return DatasetToolOutcome(audit, decoys=result.result)
+
+
+def dataset_result_snapshot(
+    command: DatasetToolCommand, result: DatasetToolOutcome
+) -> ResultExportSnapshot:
+    """Retain executed configuration and every row, including rejection reasons."""
+    payload = {
+        "audit": result.audit.model_dump(mode="json"),
+        "selection": result.selection.model_dump(mode="json") if result.selection else None,
+        "decoys": result.decoys.model_dump(mode="json") if result.decoys else None,
+    }
+    tables = {
+        "audit_rows": [row.model_dump(mode="json") for row in result.audit.rows],
+        "audit_issues": [item.model_dump(mode="json") for item in result.audit.issues],
+    }
+    if result.selection is not None:
+        tables["selection_trace"] = [row.model_dump(mode="json") for row in result.selection.trace]
+        tables["selection_warnings"] = [
+            item.model_dump(mode="json") for item in result.selection.warnings
+        ]
+    if result.decoys is not None:
+        tables["decoy_properties"] = [
+            item.model_dump(mode="json") for item in result.decoys.properties.values()
+        ]
+        tables["decoy_issues"] = [item.model_dump(mode="json") for item in result.decoys.issues]
+    return ResultExportSnapshot.from_payload(
+        kind=command.action,
+        payload=payload,
+        tables=tables,
+        metadata={
+            "source_sha256": command.dataset.source_sha256,
+            "source_path": command.dataset.source_path,
+            "configuration": command.model_dump(mode="json", exclude={"dataset"}),
+            "source_format": command.dataset.source_format.value,
+            "sheet_name": command.dataset.sheet_name,
+            "header_row": command.dataset.header_row,
+        },
+    )

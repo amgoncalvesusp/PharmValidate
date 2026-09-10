@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from importlib import import_module
+from pathlib import Path
 from typing import Any, Protocol
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -51,6 +53,13 @@ class ValidationWorkspaceModule(QWidget):
         self._service_factory = service_factory or _load_service
         self._command: Any | None = None
         self._threshold_result: Any | None = None
+        self._threshold_publisher: Callable[[Any], None] | None = None
+        self._comparison: Any | None = None
+        self._export_context: dict[str, str] = {}
+        self._export_button = QPushButton("Export current results…", self)
+        self._export_button.setObjectName("exportValidationResultsButton")
+        self._export_button.setEnabled(False)
+        self._export_button.clicked.connect(self._choose_export)
         self._groups = _groups(self)
         self._mode = _threshold_mode(self)
         self._user_threshold = _threshold_spin(self)
@@ -80,6 +89,13 @@ class ValidationWorkspaceModule(QWidget):
     def threshold_result(self) -> Any | None:
         return self._threshold_result
 
+    def set_threshold_publisher(self, publisher: Callable[[Any], None]) -> None:
+        """Managed desktop sessions publish immutable evidence before changing the display."""
+        self._threshold_publisher = publisher
+
+    def set_export_context(self, *, project_id: str, run_id: str) -> None:
+        self._export_context = {"project_id": project_id, "validation_run_id": run_id}
+
     def show_validation(self, command: Any) -> bool:
         try:
             presentation = self._application_service().present_validation_workspace(command)
@@ -89,6 +105,7 @@ class ValidationWorkspaceModule(QWidget):
         self._threshold_result = getattr(command, "threshold_result", None)
         self._render_workspace(presentation)
         self._labels["status"].setText("Validation evidence loaded.")
+        self._export_button.setEnabled(True)
         return True
 
     def update_threshold(self, mode: Any, user_threshold: float | None = None) -> bool:
@@ -111,9 +128,21 @@ class ValidationWorkspaceModule(QWidget):
                 user_threshold=user_threshold,
             )
             result = self._application_service().select_validation_threshold(command)
+            if self._threshold_publisher is not None:
+                self._threshold_publisher(result)
+                self._labels["status"].setText(
+                    "Saving threshold revision; displayed evidence is unchanged."
+                )
+                return True
         except Exception as error:
             return self._reject(error, "Threshold selection could not be completed.")
         self._threshold_result = result
+        self._command = self._command.model_copy(
+            update={
+                "threshold_result": result,
+                "classification_result": result.metrics,
+            }
+        )
         index = self._mode.findData(result.mode.value)
         if index >= 0:
             self._mode.setCurrentIndex(index)
@@ -125,16 +154,71 @@ class ValidationWorkspaceModule(QWidget):
     def show_model_comparison(self, bundle: Any) -> bool:
         try:
             presentation = self._application_service().present_model_comparison(bundle)
+            self._comparison = type(bundle).model_validate(bundle.model_dump(mode="json"))
         except Exception as error:
             return self._reject(error, "The model comparison evidence could not be displayed.")
         _fill_table(self._model_table, (_model_values(item) for item in presentation.models))
         _fill_table(self._pairwise_table, (_pair_values(item) for item in presentation.pairwise))
         self._labels["status"].setText("Aligned model comparison loaded.")
         self.comparison_updated.emit(presentation)
+        self._export_button.setEnabled(True)
         return True
+
+    def export_results(self, destination: Path) -> Path | None:
+        try:
+            exports = import_module("pharmvalidate.application.result_exports")
+            validation = None if self._command is None else self._command.model_dump(mode="json")
+            comparison = (
+                None if self._comparison is None else self._comparison.model_dump(mode="json")
+            )
+            if validation is None and comparison is None:
+                raise ValueError("Load validation or comparison evidence before exporting.")
+            tables = {}
+            if validation is not None:
+                tables["Input_samples"] = validation["input_data"]["samples"]
+                if validation["roc_result"] is not None:
+                    tables["ROC_points"] = validation["roc_result"]["points"]
+                metrics = validation["classification_result"]
+                if metrics is None and validation["threshold_result"] is not None:
+                    metrics = validation["threshold_result"]["metrics"]
+                if metrics is not None:
+                    tables["Classification"] = [
+                        {"metric": key, "value": value}
+                        for key, value in metrics.items()
+                        if key != "input_data"
+                    ]
+            if comparison is not None:
+                tables["Model_comparison"] = comparison["comparison"]["rows"]
+                tables["Pairwise"] = comparison["comparison"]["pairwise"]
+            snapshot = exports.ResultExportSnapshot.from_payload(
+                kind="validation_workspace",
+                payload={"validation": validation, "comparison": comparison},
+                metadata={
+                    **self._export_context,
+                    "comparison_scope": "Supplied model evidence; not a saved validation run.",
+                },
+                tables=tables,
+            )
+            result = exports.export_result(snapshot, destination)
+        except Exception as error:
+            self._reject(error, "Results could not be exported.")
+            return None
+        self._labels["status"].setText(f"Results exported: {result}")
+        return result
+
+    def _choose_export(self) -> None:
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export current validation and comparison results",
+            "validation-results.json",
+            "JSON (*.json);;Workbook (*.xlsx);;CSV bundle (*.zip)",
+        )
+        if filename:
+            self.export_results(Path(filename))
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        layout.addWidget(self._export_button)
         guidance = self._labels["guidance"]
         guidance.setText("")
         layout.addWidget(guidance)
@@ -218,6 +302,8 @@ class ValidationWorkspaceModule(QWidget):
             index = self._mode.findData(self._threshold_result.mode.value)
             if index >= 0:
                 self._mode.setCurrentIndex(index)
+            if self._threshold_result.user_threshold is not None:
+                self._user_threshold.setValue(self._threshold_result.user_threshold)
         self._sync_user_threshold()
 
     def _render_metric_labels(self, panels: Any) -> None:

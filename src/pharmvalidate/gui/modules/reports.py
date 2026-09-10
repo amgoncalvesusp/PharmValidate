@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 if TYPE_CHECKING:
     from pharmvalidate.application.project_lifecycle import ProjectSession
@@ -109,12 +109,14 @@ class ReportExportModule(QWidget):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.addWidget(self._provenance)
-        buttons = QHBoxLayout()
-        for kind, text, name in (
-            ("pdf", "PDF", "exportPdfReportButton"),
-            ("html", "Self-contained HTML", "exportHtmlReportButton"),
-            ("workbook", "Full workbook", "exportWorkbookButton"),
-            ("methods", "Methods Text", "exportMethodsTextButton"),
+        buttons = QGridLayout()
+        for index, (kind, text, name) in enumerate(
+            (
+                ("pdf", "PDF", "exportPdfReportButton"),
+                ("html", "Self-contained HTML", "exportHtmlReportButton"),
+                ("workbook", "Planilha da validação", "exportWorkbookButton"),
+                ("methods", "Methods Text", "exportMethodsTextButton"),
+            )
         ):
             button = QPushButton(text, self)
             button.setObjectName(name)
@@ -122,8 +124,15 @@ class ReportExportModule(QWidget):
             button.clicked.connect(
                 lambda checked=False, value=kind: self.request_destination(value)
             )
-            buttons.addWidget(button)
+            buttons.addWidget(button, index // 2, index % 2)
         layout.addLayout(buttons)
+        package = QPushButton("Exportar análise completa (ZIP)", self)
+        package.setObjectName("exportValidationPackageButton")
+        package.setToolTip(
+            "Validação selecionada e ROC editada. Ferramentas exportam separadamente."
+        )
+        package.clicked.connect(lambda: self.request_destination("package"))
+        layout.addWidget(package)
         layout.addWidget(self._status)
 
 

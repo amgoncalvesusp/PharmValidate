@@ -13,6 +13,7 @@ _TOOLS = {
     "result_import": ("modules.pharmacophore_results", "PharmacophoreResultsModule"),
     "validation": ("modules.validation", "ValidationWorkspaceModule"),
     "plot_editor": ("plot_editor", "PlotEditor"),
+    "scaffold_audit": ("scaffold_audit", "ScaffoldAuditModule"),
 }
 
 

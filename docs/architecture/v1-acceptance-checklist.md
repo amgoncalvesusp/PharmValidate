@@ -184,3 +184,21 @@ The verifier must continue to return nonzero until the clean release revision,
 both native receipts and complete legal evidence actually exist. Synthetic
 temporary evidence in `test_release_gate.py` tests gate logic only; it must never
 be presented as a native platform or release acceptance result.
+
+### 0.2.0 usability and export candidate (2026-09-09)
+
+Added the guided entry/demo, About authorship/capabilities, Murcko scaffold audit,
+complete standalone result exports, saved threshold revisions and editable ROC
+documents. The current-validation ZIP retains report evidence and edited ROC
+files with hashes; standalone tool results remain separately exportable.
+The SVG icon is the source for Windows/Linux assets, without new dependencies.
+
+Windows branch-coverage run: 1,192 passed, 25 skipped, one failure in an old
+bundle-tampering test hardcoded to version 0.1.0. That test now actually tampers
+with the current manifest; its regression group and the final guided/ROC GUI
+checks passed (89 passed, 6 platform skips). Coverage exceeded 87%.
+Ruff, formatting, Pyright and actionlint passed. Dependency audit found no known
+vulnerabilities beyond the previously documented ignored PYSEC-2026-113 advisory.
+These local checks are not native installer or release approval. Hosted checks
+must reference the final commit; artifact-specific legal review remains separate
+and is never inferred from the 0.1.0 publication or a general request to release.

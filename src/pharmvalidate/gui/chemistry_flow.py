@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,11 @@ class ChemistryFlow(QObject):
         self._job_token: Any = None
         self._token: Any = None
         self._closed = False
+        self._export_job: Any = None
+        self._registered_command: Any = None
+        self._export_button: Any = None
+        self._folder_button: Any = None
+        self._conversion_export_button: Any = None
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(250)
         self.poll_timer.timeout.connect(self.poll)
@@ -40,6 +46,12 @@ class ChemistryFlow(QObject):
             page.source_selection_requested.connect(self.select_molecular_source)
             page.export_requested.connect(self.export_molecules)
             page.conversion_completed.connect(self.accept_conversion)
+            button = QPushButton("Export complete conversion QC…", page)
+            button.setObjectName("molecularExportQcButton")
+            button.setEnabled(False)
+            button.clicked.connect(self.export_conversion_qc)
+            page.layout().addWidget(button)
+            self._conversion_export_button = button
         elif tool_id == "conformers" and self._conformers is not page:
             self._conformers = page
             page.set_host_callbacks(
@@ -56,6 +68,16 @@ class ChemistryFlow(QObject):
             button.setObjectName("conformerLoadSmilesButton")
             button.clicked.connect(self.select_smiles)
             page.layout().insertWidget(1, button)
+            self._export_button = QPushButton("Export structures and QC (ZIP)…", page)
+            self._export_button.setObjectName("conformerExportResultsButton")
+            self._export_button.setEnabled(False)
+            self._export_button.clicked.connect(self.export_conformers)
+            page.layout().addWidget(self._export_button)
+            self._folder_button = QPushButton("Open generated output folder", page)
+            self._folder_button.setObjectName("conformerOpenOutputButton")
+            self._folder_button.setEnabled(False)
+            self._folder_button.clicked.connect(self.open_conformer_folder)
+            page.layout().addWidget(self._folder_button)
             self._set_context()
 
     def select_molecular_source(self) -> None:
@@ -63,6 +85,7 @@ class ChemistryFlow(QObject):
             self.window, "Select molecular source", filter="Molecules (*.sdf *.mol2 *.pdb)"
         )
         if filename and self._conversion is not None:
+            self._conversion_export_button.setEnabled(False)
             self._clear_records()
             self._conversion.load_source(Path(filename))
 
@@ -80,6 +103,8 @@ class ChemistryFlow(QObject):
 
     def accept_conversion(self, outcome: Any) -> None:
         self._clear_records()
+        if self._conversion_export_button is not None:
+            self._conversion_export_button.setEnabled(True)
         try:
             self.set_records(self.conversion_loader(outcome))
         except Exception as error:
@@ -110,6 +135,7 @@ class ChemistryFlow(QObject):
         return True
 
     def set_records(self, records: tuple[Any, ...]) -> None:
+        self._invalidate_conformer_exports()
         models = import_module("pharmvalidate.jobs.models")
         normalized = tuple(records)
         if not normalized or not all(
@@ -121,8 +147,15 @@ class ChemistryFlow(QObject):
         self._set_context()
 
     def _clear_records(self) -> None:
+        self._invalidate_conformer_exports()
         self._records = ()
         self._source_token = None
+
+    def _invalidate_conformer_exports(self) -> None:
+        self._export_job = None
+        for button in (self._export_button, self._folder_button):
+            if button is not None:
+                button.setEnabled(False)
 
     def _set_context(self) -> None:
         session = self.window.project_manager.session
@@ -194,6 +227,7 @@ class ChemistryFlow(QObject):
             return None
         manager.select_run(run_id)
         self._job_token = self._current_token()
+        self._registered_command = prepared
         return prepared
 
     def confirm_large(self, estimate: Any) -> bool:
@@ -210,6 +244,9 @@ class ChemistryFlow(QObject):
     def _submitted(self, _job_id: str) -> None:
         if self._closed or self._job_token != self._current_token():
             return
+        self._export_job = None
+        self._export_button.setEnabled(False)
+        self._folder_button.setEnabled(False)
         # Job services publish their resumable sidecar before returning from submit.
         session = self.window.project_manager.session
         if session is not None:
@@ -233,6 +270,82 @@ class ChemistryFlow(QObject):
             session = self.window.project_manager.session
             if session is not None:
                 self.window.project_manager.open_project(session.root)
+            if (
+                snapshot.status.value in {"completed", "cancelled"}
+                and snapshot.result_payload is not None
+                and self._registered_command is not None
+                and self._records == self._registered_command.records
+            ):
+                try:
+                    application = import_module("pharmvalidate.application.commands")
+                    result = application.ConformerBatchOutcome.model_validate(
+                        snapshot.result_payload
+                    )
+                    self._export_job = (self._registered_command, result, snapshot)
+                    self._export_button.setEnabled(True)
+                    self._folder_button.setEnabled(True)
+                except (ValueError, TypeError) as error:
+                    self._failure("Conformer result is unavailable for export", error)
+
+    def export_conformers(self) -> None:
+        if self._export_job is None or self._job_token != self._current_token():
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self.window, "Export structures and complete QC", "conformers.zip", "ZIP (*.zip)"
+        )
+        if not filename:
+            return
+        try:
+            module = import_module("pharmvalidate.application.chemistry_exports")
+            path = module.export_conformer_results(*self._export_job, Path(filename))
+            self.window.set_status(f"Conformer structures and QC exported to {path}")
+        except Exception as error:
+            self._failure("Conformer export failed", error)
+
+    def open_conformer_folder(self) -> None:
+        if self._export_job is None or self._job_token != self._current_token():
+            return
+        command, result, _snapshot = self._export_job
+        root = Path(command.project_root).resolve()
+        folder = (root / command.output_locator).resolve()
+        if (
+            folder.is_relative_to(root)
+            and folder.is_dir()
+            and str(folder) == result.result.output_dir
+        ):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        else:
+            self.window.set_status("The conformer output folder is no longer available.")
+
+    def export_conversion_qc(self) -> None:
+        if self._conversion is None or self._token != self._current_token():
+            return
+        outcome = self._conversion.conversion_outcome
+        if outcome is None:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self.window,
+            "Export complete conversion QC",
+            "conversion-qc.json",
+            "JSON (*.json);;Excel workbook (*.xlsx);;CSV bundle (*.zip)",
+        )
+        if not filename:
+            return
+        try:
+            module = import_module("pharmvalidate.application.result_exports")
+            snapshot = module.ResultExportSnapshot.from_payload(
+                kind="molecular_conversion",
+                payload=outcome.model_dump(mode="json"),
+                metadata={"source_path": outcome.result.source_path},
+                tables={
+                    "converted": [item.model_dump(mode="json") for item in outcome.result.results],
+                    "failures": [item.model_dump(mode="json") for item in outcome.result.failures],
+                },
+            )
+            module.export_result(snapshot, Path(filename))
+            self.window.set_status(f"Complete conversion QC exported to {filename}")
+        except Exception as error:
+            self._failure("Conversion QC export failed", error)
 
     def project_changed(self, _session: Any) -> None:
         token = self._current_token()
@@ -242,6 +355,8 @@ class ChemistryFlow(QObject):
         was_running = self.poll_timer.isActive()
         self.poll_timer.stop()
         self._job_token = None
+        self._export_job = None
+        self._registered_command = None
         if self._conformers is not None and was_running:
             self._conformers.cancel()
         self._conformers = None
@@ -267,7 +382,9 @@ class ChemistryFlow(QObject):
 
     def _failure(self, message: str, error: Exception) -> None:
         logger.warning("%s: %s", message, error, exc_info=True)
-        detail = " ".join(str(error).split())[:200] if isinstance(error, ValueError) else ""
+        detail = (
+            " ".join(str(error).split())[:200] if isinstance(error, ValueError | OSError) else ""
+        )
         self.window.set_status(f"{message}. {detail}".strip())
 
 

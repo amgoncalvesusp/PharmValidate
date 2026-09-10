@@ -7,6 +7,7 @@ import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING
 
 import matplotlib
@@ -29,6 +30,7 @@ _FORMAT_SUFFIXES: Mapping[ExportFormat, frozenset[str]] = {
 }
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _RISKY_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_SAVE_LOCK = RLock()
 
 
 def create_figure(specification: PlotSpecification) -> tuple[Figure, Axes]:
@@ -62,7 +64,7 @@ def finalize_figure(figure: Figure, axis: Axes, specification: PlotSpecification
             labels,
             loc=specification.legend.location,
             title=specification.legend.title,
-            fontsize=specification.legend.font_size,
+            prop={"family": specification.font_family, "size": specification.legend.font_size},
         )
     figure.tight_layout()
 
@@ -77,12 +79,14 @@ def export_figure(
     path = _validated_destination(destination, _FORMAT_SUFFIXES[specification.export_format])
     temporary = _temporary_path(path)
     try:
-        figure.savefig(
-            temporary,
-            format=specification.export_format.value,
-            dpi=specification.dpi,
-            facecolor=specification.background_color,
-        )
+        # ponytail: serialize global rc settings until per-canvas options exist.
+        with _SAVE_LOCK, matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
+            figure.savefig(
+                temporary,
+                format=specification.export_format.value,
+                dpi=specification.dpi,
+                facecolor=specification.background_color,
+            )
         _sync_file(temporary)
         _publish(temporary, path, overwrite=overwrite)
     finally:
@@ -127,7 +131,10 @@ def _apply_axis(axis: Axes, specification: PlotSpecification) -> None:
         axis.set_xticks(x_axis.ticks)
     if y_axis.ticks:
         axis.set_yticks(y_axis.ticks)
-    axis.tick_params(labelsize=specification.font_size)
+    axis.tick_params(labelsize=specification.tick_font_size or specification.font_size)
+    for label in (*axis.get_xticklabels(), *axis.get_yticklabels()):
+        label.set_fontfamily(specification.font_family)
+    axis.grid(specification.grid_visible)
 
 
 def _validated_destination(destination: str | PathLike[str], suffixes: frozenset[str]) -> Path:

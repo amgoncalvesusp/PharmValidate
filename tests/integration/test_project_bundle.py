@@ -232,7 +232,11 @@ def test_bundle_import_rejects_tampered_manifest_digest(tmp_path: Path) -> None:
     _store_value, bundle_path = _create_bundle(tmp_path)
 
     def _tamper(payload: bytes) -> bytes:
-        return payload.replace(b'"application_version":"0.1.0"', b'"application_version":"9.9.9"')
+        document = json.loads(payload)
+        document["application_version"] = "9.9.9"
+        tampered = json.dumps(document).encode("utf-8")
+        assert tampered != payload
+        return tampered
 
     _rewrite_member(bundle_path, BUNDLE_MANIFEST_FILENAME, _tamper)
     with pytest.raises(ProjectBundleError, match="manifest SHA-256 mismatch"):

@@ -392,6 +392,16 @@ def _thresholds_sheet(results: Sequence[ThresholdResult]) -> _SheetSpec:
             result.metrics.specificity,
             result.metrics.precision,
             result.tie_break_rule,
+            result.metrics.negative_predictive_value,
+            result.metrics.accuracy,
+            result.metrics.balanced_accuracy,
+            result.metrics.f1,
+            result.metrics.matthews_correlation_coefficient,
+            result.metrics.excluded_missing_failed_ids,
+            result.metrics.false_positive_rate,
+            result.metrics.false_negative_rate,
+            result.metrics.youden_j,
+            result.metrics.undefined_metrics,
         )
         for result in results
     )
@@ -408,6 +418,16 @@ def _thresholds_sheet(results: Sequence[ThresholdResult]) -> _SheetSpec:
         "Specificity [fraction]",
         "Precision [fraction]",
         "Tie-break Rule",
+        "Negative predictive value [fraction]",
+        "Accuracy [fraction]",
+        "Balanced accuracy [fraction]",
+        "F1 [fraction]",
+        "MCC [coefficient]",
+        "Excluded missing/failed parent IDs",
+        "False positive rate [fraction]",
+        "False negative rate [fraction]",
+        "Youden J [coefficient]",
+        "Undefined metrics",
     )
     return _SheetSpec("Thresholds", headers, rows)
 

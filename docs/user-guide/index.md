@@ -72,6 +72,25 @@ are a quick execution demonstration, not a recommended inferential analysis;
 the normal default is 2000. Real analyses need sufficient independent samples
 and review of warnings, missing evidence, and confidence-interval limitations.
 
+## First desktop analysis
+
+The workspace has **Início**, **Análise guiada**, **Ferramentas**, and **Sobre**
+tabs. **Nova análise guiada** opens the existing import/validation tools with a
+persistent guide: Importar → Conferir → Configurar → Validar → Interpretar →
+Exportar. Create or open a project, confirm classes and score direction, then
+validate. Actions requiring results remain disabled until current evidence is ready.
+Molecular preparation is optional when score tables are already available.
+
+**Explorar exemplo sintético** creates a separate project and loads two active
+and two decoy parents. Review the table and click **Validar**; the demonstration
+is not experimental evidence. **Configurar** sets bootstrap replicates, the
+reproducible seed, and BEDROC alpha for the next execution, not a saved analysis.
+
+Use **Ferramentas** for independent workflows. **Sobre** lists capabilities,
+scientific limitations, version, and **Adriano Marques Gonçalves - UNIARA** as
+author and inventor. Its license summary distinguishes the project's MIT license
+from third-party obligations; it does not assert redistribution clearance.
+
 ## Availability and prerequisites
 
 | Workflow | Available behavior | Current boundary |
@@ -105,6 +124,18 @@ conformer, and dataset/decoy operations are connected in the desktop.
    refreshes automatically. Review per-parent QC. Cancel requests cooperative termination;
    resume requires the matching persisted command and checkpoint. Exported
    ensembles and manifests retain molecule lineage and execution provenance.
+5. After a completed job, or a cancelled job with a typed partial result, choose
+   **Export structures and QC (ZIP)…**. The bundle copies generated output files,
+   including structures, manifests and QC, plus the checkpoint and `result.json`
+   with executed settings, job state, and file hashes. **Open generated output
+   folder** locates the original files. Running jobs and superseded inputs cannot
+   be exported through these actions.
+
+Conformer ZIP export uses the existing bundle limits: fewer than 4096 source
+members, at most 2 GiB per source file and 4 GiB total uncompressed source data.
+It rejects links and paths outside the executed output tree, and never replaces
+an existing destination. For larger outputs, use the output folder. Export is a
+copy of generated evidence; it does not regenerate conformers.
 
 ETKDGv3, enforced chirality, and one intra-molecule thread are recorded policies.
 The maximum is a request, not a guarantee that every molecule yields 500 valid
@@ -124,6 +155,10 @@ converted record and its failures/warnings. Use **Export SMI**, **Export CSV**, 
 **Export XLSX** and choose a destination according to the recipient. The XLSX
 handoff includes README and Molecules
 sheets with molecule ID, SMILES variants, and formal charge.
+
+**Export complete conversion QC…** additionally saves the complete conversion
+outcome, including rejected records and warnings, as JSON, XLSX, or a CSV-table
+ZIP. This is separate from the successful-molecule handoff file.
 
 Open the exported file in SMILES2Docking separately. PharmValidate does not launch
 SMILES2Docking or certify its processing. SMILES represents molecular connectivity
@@ -154,6 +189,30 @@ The provenance appendix is enabled by default. Export destinations must use the
 matching extension and must not already exist. Choose a new filename to retain
 prior exports. Changing project/run selection clears or rejects stale evidence.
 
+**Exportar análise completa (ZIP)** packages the selected validation run: available
+HTML/PDF reports, workbook, Methods Text, full `evidence.json`, and ROC PNG/SVG,
+point CSV and editable `roc.plot.json`. `manifest.json` records identifiers, file
+hashes and unavailable outputs. It uses the current edited ROC when bound to that
+analysis, otherwise the default publication style. Separate PDF/HTML reports keep
+their saved report style. This package does not include independent dataset,
+scaffold or chemistry tool results, nor replace a portable project backup.
+
+## Editable ROC figures
+
+After validation, choose **Editar curva ROC** in the guide or open the plot
+editor. Appearance controls change the font family; separate title, axis-label,
+tick-label and legend sizes; line color, width and style; legend position and
+visibility; grid; and physical width/height. Axes controls set labels, limits and
+tick intervals. These are presentation settings, not changes to the source scores.
+
+Export **SVG/PDF** for vector artwork or **PNG/TIFF** for raster images. Set
+dimensions and DPI for the intended publication; **Export Plot Data** saves the
+curve points as CSV. Use **Save editable plot…** to save a JSON document containing
+both the scientific plot source and its aesthetic specification. **Open editable
+plot…** restores that document for further editing; a PNG alone cannot do so.
+Editable documents are bounded to 20 MiB. Existing image/document replacement
+requires the editor's explicit overwrite confirmation.
+
 ## Standalone dataset/decoy audit
 
 The audit does not require ROC execution. Open the Dataset, Active Selection, or
@@ -164,12 +223,44 @@ actives**, or **Audit decoys**. Results and failures are displayed after the
 background operation completes. Inspect duplicate, stereochemistry, charge,
 similarity, and property-distribution issues before using a selected set.
 
-Review the proposed selection before export. Default matching tolerances are HBA
-±1, HBD ±1, molecular weight ±25, rotatable bonds ±1, and cLogP ±1. Maximum
-similarity is 0.75, with one decoy per active and no candidate reuse. These are
-configuration defaults, not universal evidence of an unbiased decoy set. The
+Active Selection supports a minimum pActivity **or** a top potency fraction, not
+both. Optional diversity selection uses the existing deterministic farthest-first
+method: enable it, choose the requested count and at least one descriptor.
+Descriptor standardization and unique experimental activity are explicit options.
+The controls expose existing descriptor-space diversity, not fingerprint diversity
+or numeric descriptor-range filters. Mixed assays require an explicit assay filter.
+
+The decoy audit's ASMD, KS, and similarity controls set warning thresholds; they
+do not run a new decoy search or automatically select a candidate pool. The
 [method reference](../scientific-reference/pharmacophore-validation.md) describes
 the audit measures and limitations.
+
+Choose **Export complete results…** after reviewing the completed operation.
+JSON preserves the full typed evidence; XLSX provides tables and a `result_json`
+sheet containing the complete JSON in ordered parts; ZIP includes individual CSV
+tables plus `result.json`. Exports include all rows, issues and rejection reasons,
+not just visible previews, with executed configuration, source hash and software
+version. CSV cells that could be interpreted as formulas are escaped; the original
+text remains in JSON. Missing values remain unavailable, not zero. A changed
+dataset, tool or configuration disables export until it is executed again.
+
+## Scaffold audit
+
+Open **Scaffold audit** in Ferramentas, import CSV/XLSX and confirm parent ID,
+SMILES and active/decoy classes. Select **Audit scaffolds**, then inspect both
+**Every parent / exclusions** and **Scaffold composition**. The bounded workflow
+accepts up to 10,000 rows / 5 MB and records RDKit version, mapping and source hash.
+
+The audit groups cyclic parents by Bemis-Murcko scaffold, retaining atom/bond types
+but omitting chirality. Acyclic molecules remain separate; every repeated parent ID
+is excluded for review. No tautomer, protonation or salt standardization is inferred.
+Shared scaffolds alone do not establish data leakage, and absence of overlap does
+not demonstrate generalization. **Export complete audit…** saves every parent,
+exclusion, aggregate and limitation through the same JSON/XLSX/CSV-ZIP formats.
+
+Standalone dataset, scaffold, molecular and conformer exports are separate from
+the validation workbook and validation-result package: export each tool's evidence
+from that tool. A project portable copy is a different, project-level operation.
 
 ## Full validation project and recovery
 

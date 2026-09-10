@@ -90,6 +90,58 @@ def _rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def test_roc_svg_has_editable_text_and_preserves_scientific_coordinates(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    source = run_roc_analysis(_input([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.2]))
+    original = source.model_dump(mode="json")
+    spec = get_plot_preset("publication_single_column", PlotType.ROC).model_copy(
+        update={
+            "export_format": "svg",
+            "title": "Editable ROC",
+            "font_family": "DejaVu Serif",
+            "font_size": 12,
+            "title_font_size": 17,
+            "tick_font_size": 10,
+            "grid_visible": True,
+        }
+    )
+    path = render_roc_plot(source, spec, tmp_path / "roc.svg")
+    root = ET.parse(path).getroot()
+    texts = root.findall(".//{http://www.w3.org/2000/svg}text")
+    assert any(element.text == "Editable ROC" for element in texts)
+    assert any("17px" in element.attrib.get("style", "") for element in texts)
+    assert source.model_dump(mode="json") == original
+
+
+def test_typography_applied_consistently_to_figure():
+    from pharmvalidate.plotting.export import create_figure, finalize_figure
+
+    spec = get_plot_preset("publication_single_column", PlotType.ROC).model_copy(
+        update={
+            "title": "ROC",
+            "font_family": "DejaVu Serif",
+            "font_size": 12,
+            "title_font_size": 17,
+            "tick_font_size": 10,
+            "grid_visible": True,
+            "legend": {"font_size": 11},
+        }
+    )
+    figure, axis = create_figure(spec)
+    axis.plot([0, 1], [0, 1], label="Model")
+    finalize_figure(figure, axis, spec)
+    assert axis.title.get_fontsize() == 17
+    assert axis.xaxis.label.get_fontsize() == 12
+    assert axis.get_xticklabels()[0].get_fontsize() == 10
+    assert axis.get_xticklabels()[0].get_fontfamily() == ["DejaVu Serif"]
+    legend = axis.get_legend()
+    assert legend is not None
+    assert legend.get_texts()[0].get_fontsize() == 11
+    assert axis.get_xgridlines()[0].get_visible()
+    figure.clear()
+
+
 def test_plot_specification_is_serializable_complete_and_matplotlib_independent() -> None:
     spec = PlotSpecification(
         plot_type=PlotType.ROC,

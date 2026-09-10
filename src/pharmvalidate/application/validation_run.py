@@ -15,7 +15,7 @@ from pydantic import Field, model_validator
 
 from pharmvalidate.domain.pharmacophore import PharmacophoreImportResult
 from pharmvalidate.domain.plots import PlotPresetId, PlotSpecification, PlotType
-from pharmvalidate.domain.validation import RevalidatedFrozenModel, ValidationInput
+from pharmvalidate.domain.validation import RevalidatedFrozenModel, ThresholdResult, ValidationInput
 from pharmvalidate.plotting.specs import get_plot_preset
 from pharmvalidate.projects import ProjectStore
 from pharmvalidate.projects.schema import ArtifactReference
@@ -92,6 +92,24 @@ class _RunEvidence(RevalidatedFrozenModel):
         )
         if any(left != right for left, right in pairs):
             raise ValueError("Persisted workbook and workspace metrics differ.")
+        threshold = self.workspace_command.threshold_result
+        if self.workbook.thresholds != (() if threshold is None else (threshold,)):
+            raise ValueError("Persisted workbook and workspace thresholds differ.")
+        if threshold is not None and self.report is not None:
+            configurations = _mapping(
+                self.workbook.project.settings.get("run_configurations"), "run configurations"
+            )
+            configuration = _mapping(configurations.get(str(self.run_id)), "run configuration")
+            expected_report = _revised_report(
+                self.report,
+                str(self.run_id),
+                configuration["parent_run_id"],
+                self.workspace_command,
+            )
+            if self.report != expected_report:
+                raise ValueError(
+                    "Persisted report classification differs from the selected threshold."
+                )
         if (
             self.auc_interval is not None
             and self.auc_interval.input_data != self.workspace_command.input_data
@@ -210,6 +228,11 @@ def _require_unchanged_project(store):
 
 def reopen_validation_run(project_root: Path, run_id: str | None = None) -> ValidationRunOutcome:
     """Verify bytes and exact project/run identity before restoring typed evidence."""
+    store, evidence = _read_validation_evidence(project_root, run_id)
+    return _outcome(ProjectSession(store.root, store.manifest), evidence)
+
+
+def _read_validation_evidence(project_root, run_id):
     root = _safe_project_root(project_root, must_exist=True)
     store = ProjectStore.open(root)
     selected = run_id or store.manifest.settings.get("selected_run_id")
@@ -238,7 +261,119 @@ def reopen_validation_run(project_root: Path, run_id: str | None = None) -> Vali
         or str(evidence.run_id) != selected
     ):
         raise ValueError("Validation evidence belongs to another project or run.")
-    return _outcome(ProjectSession(root, store.manifest), evidence)
+    return store, evidence
+
+
+def revise_validation_threshold(
+    expected_session: ProjectSession, run_id: str, threshold: ThresholdResult
+) -> ValidationRunOutcome:
+    """Persist a new classification revision; retain the original ranking and run bytes."""
+    store, previous = _read_validation_evidence(expected_session.root, run_id)
+    if store.manifest != expected_session.manifest:
+        raise ValueError("Project changed before threshold revision; reload the selected run.")
+    selected = ThresholdResult.model_validate(threshold.model_dump(mode="json"))
+    if selected.roc_result != previous.workspace_command.roc_result:
+        raise ValueError("Threshold must reference the selected run's exact ROC evidence.")
+    revision_id = str(uuid4())
+    settings = store.manifest.model_dump(mode="json")["settings"]
+    configurations = _mapping(settings.get("run_configurations", {}), "run configurations")
+    configuration = _mapping(configurations.get(run_id), "source run configuration")
+    snapshot = store.manifest.model_copy(
+        update={
+            "run_ids": (*store.manifest.run_ids, revision_id),
+            "settings": {
+                **settings,
+                "run_configurations": {
+                    **configurations,
+                    revision_id: {
+                        **configuration,
+                        "parent_run_id": run_id,
+                        "revision_kind": "classification_threshold",
+                        "threshold_mode": selected.mode.value,
+                        "threshold": selected.threshold,
+                    },
+                },
+            },
+        }
+    )
+    command = previous.workspace_command.model_copy(
+        update={
+            "threshold_result": selected,
+            "classification_result": selected.metrics,
+        }
+    )
+    workbook = previous.workbook.model_copy(
+        update={
+            "project": snapshot,
+            "thresholds": (selected,),
+            "validation_warnings": selected.metrics.warnings,
+        }
+    )
+    report = _revised_report(previous.report, revision_id, run_id, command)
+    evidence = previous.model_copy(
+        update={
+            "run_id": revision_id,
+            "workspace_command": command,
+            "workbook": workbook,
+            "methods": _methods(
+                snapshot, command.input_data, previous.imported, command, previous.auc_interval
+            ),
+            "report": report,
+        }
+    )
+    return _publish(store, snapshot, evidence)
+
+
+def _revised_report(report, revision_id, parent_run_id, command):
+    if report is None:
+        return None
+    retained = tuple(
+        item
+        for item in report.provenance_summary
+        if item.provenance_id != "run-id" and not item.provenance_id.startswith("classification-")
+    )
+    threshold = command.threshold_result
+    metrics = threshold.metrics
+    values = (
+        ("run-id", "Run ID", revision_id),
+        ("classification-parent", "Previous analysis run", parent_run_id),
+        ("classification-mode", "Threshold selection mode", threshold.mode.value),
+        ("classification-threshold", "Selected score threshold", str(threshold.threshold)),
+        *(
+            (f"classification-{name}", label, str(getattr(metrics, name)))
+            for name, label in (
+                ("tp", "True positives"),
+                ("fp", "False positives"),
+                ("tn", "True negatives"),
+                ("fn", "False negatives"),
+                ("sensitivity", "Sensitivity"),
+                ("specificity", "Specificity"),
+                ("precision", "Precision"),
+                ("negative_predictive_value", "Negative predictive value"),
+                ("accuracy", "Accuracy"),
+                ("balanced_accuracy", "Balanced accuracy"),
+                ("f1", "F1"),
+                ("matthews_correlation_coefficient", "Matthews correlation coefficient"),
+            )
+        ),
+    )
+    return report.model_copy(
+        update={
+            "report_id": f"validation-{revision_id}",
+            "warnings": _report_warnings(command),
+            "provenance_summary": (
+                *retained,
+                *(
+                    ReportProvenanceItem(
+                        provenance_id=key,
+                        label=label,
+                        value="Unavailable" if value == "None" else value,
+                    )
+                    for key, label, value in values
+                ),
+            ),
+        }
+    )
 
 
 def _validation_input(imported, policy):
@@ -350,12 +485,11 @@ def _methods(manifest, input_data, imported, command, interval):
         )
         if bootstrap
         else None,
+        threshold=command.threshold_result,
     )
 
 
-def _report(manifest, run_id, command, interval, specification):
-    source = PlotSource.roc(command.roc_result)
-    preview = PlotApplicationService().preview_plot(PlotPreviewCommand(source, specification))
+def _report_warnings(command):
     warnings = tuple(
         dict.fromkeys(
             (warning.code.value, warning.message)
@@ -369,6 +503,15 @@ def _report(manifest, run_id, command, interval, specification):
             for warning in result.warnings
         )
     )
+    return tuple(
+        WarningEvidence(evidence_id=f"warning-{index}", code=code, message=message)
+        for index, (code, message) in enumerate(warnings)
+    )
+
+
+def _report(manifest, run_id, command, interval, specification):
+    source = PlotSource.roc(command.roc_result)
+    preview = PlotApplicationService().preview_plot(PlotPreviewCommand(source, specification))
     input_data = command.input_data
     return ReportModel(
         report_id=f"validation-{run_id}",
@@ -397,10 +540,7 @@ def _report(manifest, run_id, command, interval, specification):
             lower=interval.lower_ci,
             upper=interval.upper_ci,
         ),
-        warnings=tuple(
-            WarningEvidence(evidence_id=f"warning-{index}", code=code, message=message)
-            for index, (code, message) in enumerate(warnings)
-        ),
+        warnings=_report_warnings(command),
         provenance_summary=(
             ReportProvenanceItem(
                 provenance_id="project-id",

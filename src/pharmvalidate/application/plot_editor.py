@@ -80,6 +80,17 @@ class PlotEditCommand:
     unit: str
     export_format: str
     dpi: int
+    title: str | None = None
+    font_family: str | None = None
+    font_size: float | None = None
+    title_font_size: float | None = None
+    tick_font_size: float | None = None
+    x_label: str | None = None
+    y_label: str | None = None
+    line_style: str | None = None
+    legend_font_size: float | None = None
+    legend_visible: bool | None = None
+    grid_visible: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +192,21 @@ def build_plot_specification(command: PlotEditCommand) -> PlotSpecification:
     )
     payload = base.model_dump(mode="json", round_trip=True)
     payload.update(_edited_plot_payload(command, base, x_axis, y_axis))
+    for name in (
+        "title",
+        "font_family",
+        "font_size",
+        "title_font_size",
+        "tick_font_size",
+        "grid_visible",
+    ):
+        value = getattr(command, name)
+        if value is not None:
+            payload[name] = value
+    if command.x_label is not None:
+        payload["x_axis"] = x_axis.model_copy(update={"label": command.x_label})
+    if command.y_label is not None:
+        payload["y_axis"] = y_axis.model_copy(update={"label": command.y_label})
     candidate = PlotSpecification.model_validate(payload)
     if _without_preset(candidate) == _without_preset(base):
         return base
@@ -246,14 +272,16 @@ def _edited_plot_payload(
     line = LineSpecification(
         color=command.line_color,
         width=command.line_width,
-        style=base.line.style,
+        style=command.line_style or base.line.style,  # type: ignore[arg-type]
         alpha=base.line.alpha,
     )
     legend = LegendSpecification(
-        visible=base.legend.visible,
+        visible=base.legend.visible if command.legend_visible is None else command.legend_visible,
         location=command.legend_location,  # type: ignore[arg-type]
         title=base.legend.title,
-        font_size=base.legend.font_size,
+        font_size=base.legend.font_size
+        if command.legend_font_size is None
+        else command.legend_font_size,
     )
     return {
         "width": command.width,

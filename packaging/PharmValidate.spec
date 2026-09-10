@@ -49,6 +49,7 @@ bundle_binaries = [entry for entry in analysis.binaries if not _excluded_virtual
 bundle_data = [entry for entry in analysis.datas if not _excluded_virtual_keyboard(entry)]
 archive = PYZ(analysis.pure)
 executable = EXE(archive, analysis.scripts, [], exclude_binaries=True,
-                 name="PharmValidate", console=True, upx=False)
+                 name="PharmValidate", console=True, upx=False,
+                 icon=str(root / "src/pharmvalidate/resources/icons/pharmvalidate.ico"))
 bundle = COLLECT(executable, bundle_binaries, bundle_data,
                  name="PharmValidate", upx=False)

@@ -1,0 +1,5 @@
+Molecule_ID,Microspecies_ID,Stereoisomer_ID,Conformer_ID,Class,Fit,Result_State
+DEMO_A1,A1-m,A1-s,A1-c,active,4,valid_score
+DEMO_A2,A2-m,A2-s,A2-c,active,2,valid_score
+DEMO_D1,D1-m,D1-s,D1-c,decoy,3,valid_score
+DEMO_D2,D2-m,D2-s,D2-c,decoy,1,valid_score
