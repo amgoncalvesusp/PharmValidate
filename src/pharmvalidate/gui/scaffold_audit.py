@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -37,15 +38,17 @@ class ScaffoldAuditModule(QWidget):
         self.completed.connect(self._complete)
         layout = QVBoxLayout(self)
         guidance = QLabel(
+            "Use this module independently: import SDF/MOL2 or CSV/XLSX. "
             "Audit molecular families with Bemis-Murcko scaffolds. Map parent molecule ID, "
             "SMILES and confirmed active/decoy classes. Acyclic molecules remain separate; "
             "shared scaffolds alone do not prove data leakage or generalization. "
-            "Limit: 10,000 rows / 5 MB. Repeated parent IDs are excluded for review.",
+            "Table limit: 10,000 rows / 5 MB; molecular imports have additional safety limits. "
+            "Repeated parent IDs are excluded for review.",
             self,
         )
         guidance.setWordWrap(True)
         layout.addWidget(guidance)
-        self._import = QPushButton("Import and map molecules…", self)
+        self._import = QPushButton("1. Import SDF / MOL2 / CSV / XLSX…", self)
         self._import.setObjectName("scaffoldImportButton")
         self._import.clicked.connect(self._choose_source)
         layout.addWidget(self._import)
@@ -184,7 +187,7 @@ class ScaffoldAuditModule(QWidget):
 
     def _choose_source(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
-            self, "Import molecules", filter="Datasets (*.csv *.xlsx)"
+            self, "Import molecules", filter="Molecules / datasets (*.sdf *.mol2 *.csv *.xlsx)"
         )
         if not selected:
             return
@@ -201,7 +204,11 @@ class ScaffoldAuditModule(QWidget):
             required_roles=("molecule_id", "structure", "experimental_class"),
             limits=module.PreviewLimits(max_rows=10_000, max_file_size_bytes=5_000_000),
         )
-        layout.addWidget(mapper)
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(mapper)
+        layout.addWidget(scroll)
+        mapper.validation_failed.connect(self._status.setText)
         mapper.mapping_confirmed.connect(
             lambda mapping: self._mapped(mapper.preview, mapping, dialog)
         )

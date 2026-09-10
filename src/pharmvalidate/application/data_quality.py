@@ -24,6 +24,7 @@ from pharmvalidate.domain.datasets import (
     DatasetAuditResult,
     DatasetClass,
     DatasetIssueCode,
+    DatasetRecord,
 )
 from pharmvalidate.domain.ids import FrozenDomainModel
 from pharmvalidate.domain.pharmacophore import (
@@ -182,6 +183,16 @@ class GenericPharmacophoreImportCommand(FrozenDomainModel):
     header_row: int = 1
     max_rows: int = 100_000
     max_file_size_bytes: int = 25_000_000
+    dataset: DatasetRecord | None = None
+
+    @model_validator(mode="after")
+    def _validate_snapshot(self) -> GenericPharmacophoreImportCommand:
+        if self.dataset is not None:
+            if Path(self.dataset.source_path).resolve() != Path(self.source_path).resolve():
+                raise ValueError("The confirmed dataset belongs to a different source file.")
+            if self.dataset.row_count > self.max_rows:
+                raise ValueError("The confirmed dataset exceeds the import row limit.")
+        return self
 
     @field_validator("source_path")
     @classmethod
@@ -449,6 +460,40 @@ def run_generic_pharmacophore_import(
     command: GenericPharmacophoreImportCommand,
 ) -> PharmacophoreImportOutcome:
     suffix = Path(command.source_path).suffix.casefold()
+    if command.dataset is not None or suffix in {".sdf", ".mol2"}:
+        from pharmvalidate.adapters.base import (
+            PharmacophoreAdapterConfig,
+            parse_pharmacophore_record,
+        )
+        from pharmvalidate.datasets.importers import preview_dataset
+
+        dataset = command.dataset or preview_dataset(
+            command.source_path,
+            sheet_name=command.sheet_name,
+            header_row=command.header_row,
+            max_rows=command.max_rows,
+            max_file_size_bytes=command.max_file_size_bytes,
+        )
+        config = PharmacophoreAdapterConfig(
+            mapping=command.mapping,
+            score_direction=command.score_direction,
+            header_row=dataset.header_row,
+            max_rows=command.max_rows,
+            max_file_size_bytes=command.max_file_size_bytes,
+            provenance_metadata={
+                "confirmed_dataset_sha256": hashlib.sha256(
+                    dataset.model_dump_json().encode("utf-8")
+                ).hexdigest(),
+                "row_number_semantics": (
+                    "molecular_record_index" if suffix in {".sdf", ".mol2"} else "table_row"
+                ),
+            },
+        )
+        return PharmacophoreImportOutcome(
+            result=parse_pharmacophore_record(
+                dataset, config=config, adapter_name=f"generic_{dataset.source_format.value}"
+            )
+        )
     common = {
         "mapping": command.mapping,
         "score_direction": command.score_direction,
@@ -463,7 +508,7 @@ def run_generic_pharmacophore_import(
     elif suffix == ".xlsx":
         adapter = GenericXLSXPharmacophoreAdapter(sheet_name=command.sheet_name, **common)
     else:
-        raise ValueError("Generic pharmacophore imports require a CSV or XLSX source file.")
+        raise ValueError("Generic results require CSV, XLSX, SDF or MOL2 with mapped evidence.")
     return PharmacophoreImportOutcome(result=adapter.read(command.source_path))
 
 

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from pharmvalidate.domain import ColumnMapping, DatasetClass, DatasetRecord
 
+from .dataset_enrichment import DatasetEnrichment
 from .help_panels import HelpPanel, TemplateGenerator, module_help, write_template_no_replace
 
 
@@ -212,6 +213,7 @@ class SpreadsheetMapper(QWidget):
             "I confirm the meanings of the experimental classes",
             self,
         )
+        self._enrichment = DatasetEnrichment(self)
         self._build_ui()
 
     @property
@@ -266,6 +268,16 @@ class SpreadsheetMapper(QWidget):
         self._render_mapping_controls()
         self._clear_message()
         return True
+
+    def load_metadata(
+        self, path: Path | str, *, source_id_column: str, metadata_id_column: str
+    ) -> bool:
+        return self._enrichment.load_metadata(
+            path, source_id_column=source_id_column, metadata_id_column=metadata_id_column
+        )
+
+    def assign_dataset_class(self, value: DatasetClass | str, *, confirmed: bool = False) -> bool:
+        return self._enrichment.assign_class(value, confirmed=confirmed)
 
     def set_class_aliases(self, aliases: Mapping[str, DatasetClass | str]) -> None:
         if self._mapped_columns["experimental_class"] is None:
@@ -326,6 +338,7 @@ class SpreadsheetMapper(QWidget):
         help_panel.template_download_requested.connect(self._request_template_download)
         layout.addWidget(help_panel)
         layout.addWidget(self._preview_group())
+        layout.addWidget(self._enrichment.group)
         layout.addWidget(self._mapping_group())
         layout.addWidget(self._message)
         actions = QGridLayout()
@@ -419,7 +432,13 @@ class SpreadsheetMapper(QWidget):
         if "experimental_class" in missing:
             raise SpreadsheetMapperError(
                 "Class is the experimental active or decoy role. Map that column and confirm "
-                "its meanings; download the ROC input template for an example."
+                "its meanings; attach experimental metadata or explicitly assign the whole "
+                "dataset class. Download the ROC input template for an example."
+            )
+        if "score" in missing:
+            raise SpreadsheetMapperError(
+                "Map the measured Score column. SDF/MOL2 structures do not imply scores; "
+                "attach CSV/XLSX metadata with score and result state or hit status."
             )
         if missing:
             labels = ", ".join(_role_label(role) for role in missing)
@@ -451,7 +470,7 @@ class SpreadsheetMapper(QWidget):
             )
         except SpreadsheetMapperError:
             return False
-        return current == self._fingerprint
+        return current == self._fingerprint and self._enrichment.sources_current()
 
     def _accept_preview(self, dataset: DatasetRecord, fingerprint: _SourceFingerprint) -> None:
         self._preview = dataset
@@ -465,6 +484,7 @@ class SpreadsheetMapper(QWidget):
         self.preview_loaded.emit(dataset)
 
     def _reset_preview(self) -> None:
+        self._enrichment.reset()
         self._preview = None
         self._fingerprint = None
         self._mapping = None

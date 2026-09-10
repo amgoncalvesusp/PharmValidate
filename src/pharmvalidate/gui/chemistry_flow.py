@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +20,7 @@ class ChemistryFlow(QObject):
         super().__init__(window)
         self.window = window
         self.smiles_loader = _load_smiles
+        self.molecular_loader = _load_molecular
         self.conversion_loader = _from_conversion
         self._conversion: Any = None
         self._conformers: Any = None
@@ -33,6 +34,10 @@ class ChemistryFlow(QObject):
         self._export_button: Any = None
         self._folder_button: Any = None
         self._conversion_export_button: Any = None
+        self._input_qc_button: Any = None
+        self._input_summary: Any = None
+        self._input_outcome: Any = None
+        self._load_button: Any = None
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(250)
         self.poll_timer.timeout.connect(self.poll)
@@ -64,10 +69,40 @@ class ChemistryFlow(QObject):
             page.job_submitted.connect(self._submitted)
             page.job_updated.connect(self._updated)
             page.operation_failed.connect(self.window.set_status)
-            button = QPushButton("Load SMILES for conformers", page)
+            button = QPushButton("Load SDF / MOL2 / SMILES for conformers…", page)
             button.setObjectName("conformerLoadSmilesButton")
             button.clicked.connect(self.select_smiles)
+            button.setEnabled(self._current_token() is not None)
+            button.setToolTip(
+                "Create or open a project first to save generated structures, QC and checkpoints."
+            )
+            self._load_button = button
             page.layout().insertWidget(1, button)
+            self._input_summary = QLabel(page)
+            self._input_summary.setObjectName("conformerInputSummary")
+            self._input_summary.setTextFormat(Qt.TextFormat.PlainText)
+            self._input_summary.setWordWrap(True)
+            self._input_summary.setText(
+                "Use this module independently: create/open a project (Ctrl+N / Ctrl+O), "
+                "load structures here, then Run. No conversion module is required. "
+                "New conformers are generated; original coordinates are not preserved."
+            )
+            page.layout().insertWidget(2, self._input_summary)
+            self._input_qc_button = QPushButton("Export input conversion QC…", page)
+            self._input_qc_button.setObjectName("conformerExportInputQcButton")
+            self._input_qc_button.setEnabled(self._input_outcome is not None)
+            self._input_qc_button.clicked.connect(self.export_input_qc)
+            page.layout().insertWidget(3, self._input_qc_button)
+            project_buttons = QHBoxLayout()
+            for action, signal in (
+                ("New", self.window.project_manager.create_destination_requested),
+                ("Open", self.window.project_manager.open_destination_requested),
+            ):
+                project_button = QPushButton(f"{action} project…", page)
+                project_button.setObjectName(f"conformer{action}ProjectButton")
+                project_button.clicked.connect(signal.emit)
+                project_buttons.addWidget(project_button)
+            page.layout().insertLayout(1, project_buttons)
             self._export_button = QPushButton("Export structures and QC (ZIP)…", page)
             self._export_button.setObjectName("conformerExportResultsButton")
             self._export_button.setEnabled(False)
@@ -103,6 +138,9 @@ class ChemistryFlow(QObject):
 
     def accept_conversion(self, outcome: Any) -> None:
         self._clear_records()
+        self._input_outcome = outcome
+        if self._input_qc_button is not None:
+            self._input_qc_button.setEnabled(True)
         if self._conversion_export_button is not None:
             self._conversion_export_button.setEnabled(True)
         try:
@@ -114,13 +152,59 @@ class ChemistryFlow(QObject):
             f"Loaded {len(self._records)} conformer parent(s). "
             "Review the molecular conversion confidence and warnings before running."
         )
+        self._show_input_summary(
+            f"Converted input: {len(self._records)} parent(s). "
+            "Review/export input conversion QC. New conformers are generated; "
+            "original coordinates are not preserved."
+        )
 
     def select_smiles(self) -> None:
+        if self._current_token() is None:
+            self.window.set_status("Create or open a project, then load conformer inputs here.")
+            return
         filename, _ = QFileDialog.getOpenFileName(
-            self.window, "Load conformer SMILES", filter="SMILES (*.smi *.smiles *.txt)"
+            self.window,
+            "Load conformer molecular inputs",
+            filter="Molecular inputs (*.sdf *.mol2 *.smi *.smiles *.txt);;"
+            "SDF (*.sdf);;MOL2 (*.mol2);;SMILES (*.smi *.smiles *.txt)",
         )
         if filename:
-            self.load_smiles(Path(filename))
+            source = Path(filename)
+            if source.suffix.casefold() in {".sdf", ".mol2"}:
+                self.load_molecular(source)
+            else:
+                self.load_smiles(source)
+
+    def load_molecular(self, source: Path) -> bool:
+        self._clear_records()
+        try:
+            outcome = self.molecular_loader(source)
+            self._input_outcome = outcome
+            if self._input_qc_button is not None:
+                self._input_qc_button.setEnabled(True)
+            results = outcome.result.results
+            warnings = sum(item.confidence.value != "high" for item in results)
+            self._show_input_summary(
+                f"{source.name}: {len(results)} converted, "
+                f"{len(outcome.result.failures)} failed, {warnings} require review. "
+                "Export input conversion QC for full confidence and warning details. "
+                "New conformers are generated; original coordinates are not preserved."
+            )
+            self.set_records(self.conversion_loader(outcome))
+        except Exception as error:
+            self._failure("Molecular inputs could not be prepared; generation is blocked", error)
+            if self._input_summary is not None:
+                detail = " ".join(str(error).split())[:200]
+                self._show_input_summary(
+                    f"{self._input_summary.text()}\nGeneration blocked: {detail}"
+                )
+            return False
+        self.window.set_status(f"Loaded {len(self._records)} parent(s) directly for conformers.")
+        return True
+
+    def _show_input_summary(self, message: str) -> None:
+        if self._input_summary is not None:
+            self._input_summary.setText(message)
 
     def load_smiles(self, source: Path) -> bool:
         self._clear_records()
@@ -131,6 +215,10 @@ class ChemistryFlow(QObject):
             return False
         self.window.set_status(
             f"Loaded {len(self._records)} parent(s); one supplied structure per parent."
+        )
+        self._show_input_summary(
+            f"{source.name}: {len(self._records)} parent(s) loaded. "
+            "New conformers are generated; original coordinates are not preserved."
         )
         return True
 
@@ -150,6 +238,10 @@ class ChemistryFlow(QObject):
         self._invalidate_conformer_exports()
         self._records = ()
         self._source_token = None
+        self._input_outcome = None
+        if self._input_qc_button is not None:
+            self._input_qc_button.setEnabled(False)
+        self._show_input_summary("No valid conformer input loaded. Load SDF / MOL2 / SMILES.")
 
     def _invalidate_conformer_exports(self) -> None:
         self._export_job = None
@@ -208,6 +300,12 @@ class ChemistryFlow(QObject):
                 run_id: {
                     "kind": "conformer_batch",
                     "config": prepared.config.model_dump(mode="json"),
+                    "input_conversion": (
+                        None
+                        if self._input_outcome is None
+                        else self._input_outcome.result.model_dump(mode="json")
+                    ),
+                    "source_geometry_preserved": False,
                 },
             },
         }
@@ -321,6 +419,13 @@ class ChemistryFlow(QObject):
         if self._conversion is None or self._token != self._current_token():
             return
         outcome = self._conversion.conversion_outcome
+        self._export_conversion_outcome(outcome)
+
+    def export_input_qc(self) -> None:
+        if self._token == self._current_token():
+            self._export_conversion_outcome(self._input_outcome)
+
+    def _export_conversion_outcome(self, outcome: Any) -> None:
         if outcome is None:
             return
         filename, _ = QFileDialog.getSaveFileName(
@@ -350,6 +455,13 @@ class ChemistryFlow(QObject):
     def project_changed(self, _session: Any) -> None:
         token = self._current_token()
         if token == self._token:
+            return
+        if self._token is None and token is not None and not self._records:
+            # Keep the empty standalone page when its New/Open project buttons
+            # activate the first project; no imported input or job can be stale.
+            self._token = token
+            if self._load_button is not None:
+                self._load_button.setEnabled(True)
             return
         self._token = token
         was_running = self.poll_timer.isActive()
@@ -390,6 +502,12 @@ class ChemistryFlow(QObject):
 
 def _load_smiles(source: Path) -> tuple[Any, ...]:
     return import_module("pharmvalidate.application.molecular_inputs").load_conformer_smiles(source)
+
+
+def _load_molecular(source: Path) -> Any:
+    return import_module("pharmvalidate.application.molecular_inputs").load_conformer_molecular(
+        source
+    )
 
 
 def _from_conversion(outcome: Any) -> tuple[Any, ...]:

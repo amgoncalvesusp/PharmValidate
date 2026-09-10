@@ -13,6 +13,7 @@ from typing import Literal
 import pandas as pd
 from openpyxl import load_workbook
 
+from pharmvalidate.datasets.molecular_import import molecular_table
 from pharmvalidate.domain.datasets import (
     DatasetColumn,
     DatasetRecord,
@@ -36,7 +37,7 @@ def preview_dataset(
     candidate_id_column: str | None = None,
     class_column: str | None = None,
 ) -> DatasetRecord:
-    """Read a bounded CSV/XLSX dataset into an immutable, auditable preview.
+    """Read bounded CSV/XLSX/SDF/MOL2 into an immutable, auditable preview.
 
     Cell values remain text/typed workbook values; type inference is metadata only.
     The source file is opened read-only and its SHA-256 digest is recorded.
@@ -53,7 +54,23 @@ def preview_dataset(
     payload = _read_regular_file(source, max_file_size_bytes=max_file_size_bytes)
     source_format = _source_format(source)
 
-    if source_format is DatasetSourceFormat.CSV:
+    if source_format in {DatasetSourceFormat.SDF, DatasetSourceFormat.MOL2}:
+        if sheet_name is not None:
+            raise DatasetImportError("Molecular datasets do not contain worksheets.")
+        if header_row != 1:
+            raise DatasetImportError("Molecular datasets do not have a configurable header row.")
+        try:
+            headers, molecular_rows = molecular_table(
+                source,
+                payload,
+                max_records=min(max_rows, max_source_rows_scanned, 1_000),
+            )
+        except (ValueError, OSError) as exc:
+            raise DatasetImportError(str(exc)) from exc
+        selected_sheet = None
+        frame = pd.DataFrame(molecular_rows, columns=pd.Index(headers), dtype=object)
+        source_row_numbers = tuple(range(1, len(molecular_rows) + 1))
+    elif source_format is DatasetSourceFormat.CSV:
         if sheet_name is not None:
             raise DatasetImportError("CSV datasets do not contain worksheets.")
         headers = _csv_headers(source, header_row=header_row)
@@ -98,7 +115,12 @@ def preview_dataset(
 
     id_column = _resolve_summary_column(
         headers,
-        explicit=candidate_id_column,
+        explicit=candidate_id_column
+        or (
+            "molecule_id"
+            if source_format in {DatasetSourceFormat.SDF, DatasetSourceFormat.MOL2}
+            else None
+        ),
         aliases=("moleculeid", "compound", "molecule", "identifier", "id"),
         role="candidate ID",
     )
@@ -156,7 +178,10 @@ def _read_regular_file(path: Path, *, max_file_size_bytes: int) -> bytes:
                 f"Dataset size limit exceeded ({size} > {max_file_size_bytes} bytes)."
             )
         with path.open("rb") as handle:
-            return handle.read()
+            payload = handle.read(max_file_size_bytes + 1)
+        if len(payload) > max_file_size_bytes:
+            raise DatasetImportError("Dataset size limit exceeded while reading source.")
+        return payload
     except DatasetImportError:
         raise
     except OSError as exc:
@@ -169,7 +194,13 @@ def _source_format(path: Path) -> DatasetSourceFormat:
         return DatasetSourceFormat.CSV
     if suffix == ".xlsx":
         return DatasetSourceFormat.XLSX
-    raise DatasetImportError(f"Unsupported dataset format {path.suffix!r}; expected .csv or .xlsx.")
+    if suffix == ".sdf":
+        return DatasetSourceFormat.SDF
+    if suffix == ".mol2":
+        return DatasetSourceFormat.MOL2
+    raise DatasetImportError(
+        f"Unsupported dataset format {path.suffix!r}; expected .csv, .xlsx, .sdf or .mol2."
+    )
 
 
 def _csv_headers(path: Path, *, header_row: int) -> tuple[str, ...]:

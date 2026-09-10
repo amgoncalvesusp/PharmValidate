@@ -186,10 +186,37 @@ def parse_molecules(
     *,
     max_file_size_bytes: int = 5_000_000,
     max_records: int = 1_000,
+    max_atoms_per_record: int = 1_000,
 ) -> MoleculeParseBatch:
     source_path = path.resolve()
+    detect_source_format(source_path)
+    if min(max_file_size_bytes, max_records, max_atoms_per_record) < 1:
+        raise ValueError("Molecular input limits must be positive.")
+    with source_path.open("rb") as handle:
+        payload = handle.read(max_file_size_bytes + 1)
+    return parse_molecule_payload(
+        source_path,
+        payload,
+        max_file_size_bytes=max_file_size_bytes,
+        max_records=max_records,
+        max_atoms_per_record=max_atoms_per_record,
+    )
+
+
+def parse_molecule_payload(
+    path: Path,
+    payload: bytes,
+    *,
+    max_file_size_bytes: int = 5_000_000,
+    max_records: int = 1_000,
+    max_atoms_per_record: int = 1_000,
+) -> MoleculeParseBatch:
+    """Parse an exact bounded byte snapshot; provenance refers to the supplied path."""
+    if min(max_file_size_bytes, max_records, max_atoms_per_record) < 1:
+        raise ValueError("Molecular input limits must be positive.")
+    source_path = path.resolve()
     source_format = detect_source_format(source_path)
-    file_size = source_path.stat().st_size
+    file_size = len(payload)
     if file_size == 0:
         raise EmptyInputFileError(source_path, f"Input file '{source_path.name}' is empty.")
     if file_size > max_file_size_bytes:
@@ -198,7 +225,10 @@ def parse_molecules(
             f"Input file '{source_path.name}' exceeds the {max_file_size_bytes} byte limit.",
         )
 
-    file_text = source_path.read_text(encoding="utf-8")
+    try:
+        file_text = payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as exc:
+        raise ChemistryInputError(source_path, "Molecular input must be UTF-8 encoded.") from exc
     if not file_text.strip():
         raise EmptyInputFileError(source_path, f"Input file '{source_path.name}' is empty.")
 
@@ -211,12 +241,22 @@ def parse_molecules(
             f"Input file '{source_path.name}' exceeds the {max_records} record limit.",
         )
 
+    for index, block in enumerate(records, start=1):
+        _preflight_structure_block(
+            source_path,
+            block,
+            source_format,
+            index,
+            max_atoms_per_record,
+        )
+
     outcomes = tuple(
         _parse_structure_block(
             path=source_path,
             source_format=source_format,
             structure_block=structure_block,
             record_index=record_index,
+            max_atoms_per_record=max_atoms_per_record,
         )
         for record_index, structure_block in enumerate(records, start=1)
     )
@@ -235,12 +275,67 @@ def _iter_structure_blocks(
     if source_format is SourceFormat.SDF:
         # The blank title is one of the molfile's three positional header lines.
         # Consume the separator's own newline, preserving every record header.
-        for block in re.split(r"(?m)^\$\$\$\$\r?(?:\n|$)", file_text):
+        blocks = re.split(r"(?m)^\$\$\$\$[ \t]*\r?(?:\n|$)", file_text)
+        for index, block in enumerate(blocks):
             if block.strip():
                 yield block
+            elif index < len(blocks) - 1:
+                raise ChemistryInputError(path, f"SDF contains an empty record {index + 1}.")
+        return
+
+    if source_format is SourceFormat.MOL2:
+        markers = list(re.finditer(r"(?m)^@<TRIPOS>MOLECULE\s*$", file_text))
+        if not markers:
+            raise ChemistryInputError(path, "MOL2 contains no MOLECULE record marker.")
+        preamble = file_text[: markers[0].start()]
+        if any(
+            line.strip() and not line.lstrip().startswith("#") for line in preamble.splitlines()
+        ):
+            raise ChemistryInputError(path, "MOL2 contains unexpected data before record 1.")
+        for index, marker in enumerate(markers):
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(file_text)
+            yield file_text[marker.start() : end]
         return
 
     yield file_text
+
+
+def _preflight_structure_block(
+    path: Path,
+    block: str,
+    source_format: SourceFormat,
+    index: int,
+    max_atoms: int,
+) -> None:
+    if len(block.encode("utf-8")) > 1_000_000:
+        raise InputLimitExceededError(
+            path, f"Molecular record {index} exceeds the 1000000 byte limit."
+        )
+    lines = block.splitlines()
+    declared_atoms = 0
+    try:
+        if source_format in {SourceFormat.SDF, SourceFormat.MOL} and len(lines) > 3:
+            if "V3000" in lines[3]:
+                counts = re.search(r"(?m)^M  V30 COUNTS\s+(\d+)", block)
+                declared_atoms = int(counts.group(1)) if counts else 0
+            else:
+                declared_atoms = int(lines[3][:3])
+        elif source_format is SourceFormat.MOL2 and len(lines) > 2:
+            declared_atoms = int(lines[2].split()[0])
+        elif source_format is SourceFormat.PDB:
+            declared_atoms = sum(line.startswith(("ATOM  ", "HETATM")) for line in lines)
+    except (ValueError, IndexError):
+        # The parser will report malformed counts as a record-specific failure.
+        pass
+    if declared_atoms > max_atoms:
+        raise InputLimitExceededError(
+            path, f"Molecular record {index} exceeds the {max_atoms} atom limit."
+        )
+    if source_format is SourceFormat.SDF:
+        try:
+            _extract_sdf_properties(block)
+        except ValueError as exc:
+            raise ChemistryInputError(path, f"SDF record {index}: {exc}") from exc
 
 
 def _parse_structure_block(
@@ -249,10 +344,13 @@ def _parse_structure_block(
     source_format: SourceFormat,
     structure_block: str,
     record_index: int,
+    max_atoms_per_record: int = 1_000,
 ) -> ParseOutcome:
     locator = SourceLocator(source_path=str(path), record_index=record_index)
     try:
         molecule = _load_molecule_from_block(structure_block, source_format=source_format)
+        if molecule.GetNumAtoms() > max_atoms_per_record:
+            raise ValueError(f"Record exceeds the {max_atoms_per_record} atom limit.")
     except ValueError as exc:
         return ParseOutcome(
             source_locator=locator,
@@ -376,7 +474,7 @@ def _extract_source_properties(
     if source_format is SourceFormat.SDF:
         normalized.update(_extract_sdf_properties(structure_block))
     record_name = _extract_record_name(molecule)
-    if record_name:
+    if record_name and "_Name" not in normalized:
         normalized["_Name"] = record_name
     return cast(Mapping[str, object], MappingProxyType(dict(sorted(normalized.items()))))
 
@@ -388,6 +486,8 @@ def _extract_sdf_properties(structure_block: str) -> dict[str, str]:
     while index < len(lines):
         line = lines[index]
         stripped = line.strip()
+        if stripped.startswith(">") and not ("<" in stripped and ">" in stripped[1:]):
+            raise ValueError("malformed SDF property header.")
         if not (stripped.startswith(">") and "<" in stripped and ">" in stripped[1:]):
             index += 1
             continue
@@ -398,13 +498,24 @@ def _extract_sdf_properties(structure_block: str) -> dict[str, str]:
             index += 1
             continue
 
-        property_name = stripped[start + 1 : end].strip()
+        raw_property_name = stripped[start + 1 : end]
+        property_name = raw_property_name.strip()
+        if not property_name:
+            raise ValueError("blank SDF property name.")
+        if raw_property_name != property_name:
+            raise ValueError("SDF property names must not have surrounding whitespace.")
+        if property_name in properties:
+            raise ValueError(f"duplicate SDF property {property_name!r}.")
+        if len(properties) >= 256 or len(property_name) > 256:
+            raise ValueError(
+                "SDF property limit exceeded (256 properties; 256 characters per name)."
+            )
         index += 1
         value_lines: list[str] = []
         while index < len(lines) and lines[index].strip() != "":
-            value_lines.append(lines[index].rstrip())
+            value_lines.append(lines[index])
             index += 1
-        properties[property_name] = "\n".join(value_lines).strip()
+        properties[property_name] = "\n".join(value_lines)
         index += 1
     return properties
 
@@ -441,4 +552,5 @@ __all__ = [
     "UnsupportedFormatError",
     "detect_source_format",
     "parse_molecules",
+    "parse_molecule_payload",
 ]

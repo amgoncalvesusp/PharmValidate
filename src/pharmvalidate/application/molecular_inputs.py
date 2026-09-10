@@ -17,7 +17,11 @@ from pharmvalidate.domain.molecules import MoleculeRecord
 from pharmvalidate.jobs.models import ConformerBatchParent, sanitize_parent_prefix
 from pharmvalidate.projects import validate_relative_locator
 
-from .molecular import MolecularConversionOutcome
+from .molecular import (
+    MolecularConversionCommand,
+    MolecularConversionOutcome,
+    MolecularWorkflowService,
+)
 
 MAX_SMILES_BYTES = 5_000_000
 MAX_SMILES_RECORDS = 1_000
@@ -25,6 +29,21 @@ MAX_SMILES_LENGTH = 16_384
 MAX_INPUT_ATOMS = 5_000
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 _SUFFIXES = frozenset({".smi", ".smiles", ".txt"})
+
+
+def load_conformer_molecular(path: Path) -> MolecularConversionOutcome:
+    """Load structures with full QC; caller must validate parents before dispatch.
+
+    Conversion evidence is returned even for partial failure so the standalone
+    conformer page can explain and export it. Source geometry is not retained.
+    """
+    return MolecularWorkflowService().convert(
+        MolecularConversionCommand(
+            source_path=str(path),
+            max_file_size_bytes=MAX_SMILES_BYTES,
+            max_records=MAX_SMILES_RECORDS,
+        )
+    )
 
 
 def conformer_parents_from_conversion(
@@ -190,4 +209,8 @@ def _read_smiles_bytes(path: Path) -> bytes:
         raise ValueError("SMILES input could not be read.") from error
 
 
-__all__ = ["conformer_parents_from_conversion", "load_conformer_smiles"]
+__all__ = [
+    "conformer_parents_from_conversion",
+    "load_conformer_molecular",
+    "load_conformer_smiles",
+]

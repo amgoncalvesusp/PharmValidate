@@ -82,11 +82,13 @@ def dataset_result_snapshot(
 ) -> ResultExportSnapshot:
     """Retain executed configuration and every row, including rejection reasons."""
     payload = {
+        "input_dataset": command.dataset.model_dump(mode="json"),
         "audit": result.audit.model_dump(mode="json"),
         "selection": result.selection.model_dump(mode="json") if result.selection else None,
         "decoys": result.decoys.model_dump(mode="json") if result.decoys else None,
     }
     tables = {
+        "input_rows": [dict(row) for row in command.dataset.source_rows],
         "audit_rows": [row.model_dump(mode="json") for row in result.audit.rows],
         "audit_issues": [item.model_dump(mode="json") for item in result.audit.issues],
     }

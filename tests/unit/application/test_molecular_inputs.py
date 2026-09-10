@@ -214,3 +214,53 @@ def test_smiles_loader_rejects_missing_or_nonregular_input(tmp_path: Path) -> No
     folder.mkdir()
     with pytest.raises(ValueError, match="regular file"):
         load_conformer_smiles(folder)
+
+
+@pytest.mark.parametrize("name", ["ethanol_explicit.sdf", "ethanol_explicit.mol2"])
+def test_direct_structure_loader_preserves_conversion_evidence(name: str) -> None:
+    from pharmvalidate.application.molecular_inputs import load_conformer_molecular
+
+    source = Path(__file__).parents[2] / "fixtures" / "molecules" / name
+    outcome = load_conformer_molecular(source)
+    parents = conformer_parents_from_conversion(outcome)
+    assert len(parents) == 1
+    assert parents[0].parent_record == outcome.result.results[0].record
+    assert outcome.result.source_path == str(source)
+    assert outcome.result.results[0].source_locator.source_path == str(source)
+
+
+def test_direct_structure_loader_retains_failures_for_qc() -> None:
+    from pharmvalidate.application.molecular_inputs import load_conformer_molecular
+
+    source = Path(__file__).parents[2] / "fixtures" / "molecules" / "partial_invalid.sdf"
+    outcome = load_conformer_molecular(source)
+    assert outcome.result.failures
+    with pytest.raises(ValueError, match="failed"):
+        conformer_parents_from_conversion(outcome)
+
+
+@pytest.mark.parametrize("extension", ("sdf", "mol2"))
+def test_direct_structure_loader_keeps_every_record(tmp_path: Path, extension: str) -> None:
+    from pharmvalidate.application.molecular_inputs import load_conformer_molecular
+
+    fixture = Path(__file__).parents[2] / "fixtures" / "molecules" / f"ethanol_explicit.{extension}"
+    content = fixture.read_text(encoding="utf-8")
+    source = tmp_path / f"batch.{extension}"
+    source.write_text(
+        content.rstrip() + "\n" + content.replace("ETHANOL_SDF", "ETHANOL_SECOND"), encoding="utf-8"
+    )
+    outcome = load_conformer_molecular(source)
+    assert len(outcome.result.results) == 2
+    parents = conformer_parents_from_conversion(outcome)
+    assert len(parents) == 2
+    assert parents[0].parent_record.uuid != parents[1].parent_record.uuid
+
+
+def test_direct_structure_loader_applies_conformer_limits(tmp_path: Path, monkeypatch) -> None:
+    import pharmvalidate.application.molecular_inputs as module
+
+    source = tmp_path / "bounded.sdf"
+    source.write_text("too large", encoding="utf-8")
+    monkeypatch.setattr(module, "MAX_SMILES_BYTES", 2)
+    with pytest.raises(ValueError):
+        module.load_conformer_molecular(source)

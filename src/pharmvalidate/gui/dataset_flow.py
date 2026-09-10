@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTabWidget,
@@ -65,11 +66,13 @@ class DatasetToolPanel(QGroupBox):
         self.destroyed.connect(lambda: pool.shutdown(wait=False, cancel_futures=True))
         self.completed.connect(self._complete)
         self._status = QLabel(
-            "Import CSV/XLSX and confirm ID, SMILES and experimental classes.", self
+            "Use this module independently: import SDF/MOL2 or CSV/XLSX, then confirm "
+            "ID, structure and experimental classes. Add experimental data if needed.",
+            self,
         )
         self._status.setObjectName("datasetToolStatus")
         self._status.setWordWrap(True)
-        self._import = QPushButton("Import and map dataset…", self)
+        self._import = QPushButton("1. Import SDF / MOL2 / CSV / XLSX…", self)
         self._import.setObjectName("datasetImportButton")
         self._import.clicked.connect(self._choose_source)
         self._run = QPushButton(self)
@@ -268,7 +271,7 @@ class DatasetToolPanel(QGroupBox):
 
     def _choose_source(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Import dataset", filter="Datasets (*.csv *.xlsx)"
+            self, "Import dataset", filter="Molecules / datasets (*.sdf *.mol2 *.csv *.xlsx)"
         )
         if not filename:
             return
@@ -283,15 +286,15 @@ class DatasetToolPanel(QGroupBox):
         mapper = module.SpreadsheetMapper(
             parent=dialog, required_roles=("molecule_id", "structure", "experimental_class")
         )
-        layout.addWidget(mapper)
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(mapper)
+        layout.addWidget(scroll)
+        mapper.validation_failed.connect(self._status.setText)
         mapper.mapping_confirmed.connect(lambda mapping: self._mapped(mapper, mapping, dialog))
         if mapper.load_source(filename):
             dialog.resize(850, 650)
             dialog.exec()
-        else:
-            self._status.setText(
-                "Dataset could not be imported. Check the file and supported format."
-            )
         dialog.deleteLater()
 
     def _unmapped_field(self, field: str) -> str:

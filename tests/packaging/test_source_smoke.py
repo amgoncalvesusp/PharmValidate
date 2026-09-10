@@ -20,6 +20,7 @@ def test_distribution_entrypoint_runs_actual_source_smoke(tmp_path):
     assert evidence["checks"] == {
         "gui": True,
         "chemistry": True,
+        "molecular_imports": True,
         "reports": True,
         "licenses": True,
     }

@@ -25,6 +25,8 @@ class DatasetClass(str, Enum):
 class DatasetSourceFormat(str, Enum):
     CSV = "csv"
     XLSX = "xlsx"
+    SDF = "sdf"
+    MOL2 = "mol2"
 
 
 class DatasetIssueSeverity(str, Enum):
@@ -172,7 +174,9 @@ class DatasetRecord(FrozenDomainModel):
             raise ValueError("row_count must match the number of source rows.")
         if len(self.source_row_numbers) != self.row_count:
             raise ValueError("source_row_numbers must identify every source row exactly once.")
-        if any(row_number <= self.header_row for row_number in self.source_row_numbers):
+        molecular_source = self.source_format in {DatasetSourceFormat.SDF, DatasetSourceFormat.MOL2}
+        first_excluded_row = 0 if molecular_source else self.header_row
+        if any(row_number <= first_excluded_row for row_number in self.source_row_numbers):
             raise ValueError("Source row numbers must occur after the header row.")
         if tuple(sorted(set(self.source_row_numbers))) != self.source_row_numbers:
             raise ValueError("Source row numbers must be unique and strictly increasing.")
@@ -190,6 +194,8 @@ class DatasetRecord(FrozenDomainModel):
             raise ValueError("sample_rows must be the leading rows of source_rows.")
         if self.source_format is DatasetSourceFormat.CSV and self.sheet_name is not None:
             raise ValueError("CSV dataset records cannot specify a worksheet.")
+        if molecular_source and (self.sheet_name is not None or self.header_row != 1):
+            raise ValueError("Molecular datasets have no worksheet or configurable header row.")
         return self
 
     @field_serializer("source_rows", "sample_rows")

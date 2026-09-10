@@ -95,6 +95,7 @@ class PharmacophoreResultsModule(QWidget):
         *,
         sheet_name: str | None = None,
         header_row: int = 1,
+        dataset: Any = None,
     ) -> bool:
         application = import_module("pharmvalidate.application.data_quality")
         try:
@@ -104,6 +105,7 @@ class PharmacophoreResultsModule(QWidget):
                 score_direction=score_direction,
                 sheet_name=sheet_name,
                 header_row=header_row,
+                dataset=dataset,
             )
             outcome = self._application_service().import_generic_pharmacophore(command)
         except Exception as error:
@@ -142,7 +144,9 @@ class PharmacophoreResultsModule(QWidget):
             "Pharmacophore import semantic guidance",
         )
         guidance.setText(
-            "Choose CrossMiner or generic spreadsheet mapping and an explicit score direction. "
+            "Import results directly: CrossMiner tables, or SDF/MOL2/CSV/XLSX with generic "
+            "mapping and an explicit score direction. Molecular files need experimental "
+            "classes, scores and hit/result-state evidence; add a metadata table if missing. "
             "A completed no-hit is not a missing or failed calculation."
         )
         layout.addWidget(title)
@@ -160,9 +164,9 @@ class PharmacophoreResultsModule(QWidget):
         crossminer.setObjectName("pharmacophoreImportCrossMinerButton")
         crossminer.setAccessibleName("Select a CrossMiner result spreadsheet")
         crossminer.clicked.connect(self.crossminer_source_requested.emit)
-        generic = QPushButton("Import generic spreadsheet", self)
+        generic = QPushButton("Import SDF / MOL2 / CSV / XLSX…", self)
         generic.setObjectName("pharmacophoreImportGenericButton")
-        generic.setAccessibleName("Select a mapped generic result spreadsheet")
+        generic.setAccessibleName("Import molecular or tabular results with confirmed mapping")
         generic.clicked.connect(self.generic_source_requested.emit)
         layout.addWidget(crossminer)
         layout.addWidget(generic)

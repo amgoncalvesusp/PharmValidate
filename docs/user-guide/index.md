@@ -35,9 +35,9 @@ path are included in the error so the original observations can be reviewed.
 |---|---|
 | `convert` | SDF/MOL2/PDB; output `.smi`, `.csv`, or `.xlsx`; optional JSON conversion limits |
 | `conformers` | Strict `SMILES [ID]` lines without a header, or SDF/MOL2/PDB; optional JSON conformer settings; sequential `worker_policy=1` |
-| `dataset-audit`, `decoys` | CSV/XLSX plus `--config` containing confirmed `ColumnMapping` (`molecule_id`, `structure`, `experimental_class`, `class_mapping_confirmed: true`); optional JSON output |
-| `import-pharmacophore` | CSV/XLSX plus explicit `ImportOptions` JSON: CrossMiner adapter with Fit/RMSD, or generic adapter with mapping and direction; optional canonical JSON output |
-| `validate` | CSV/XLSX plus JSON `import` and optional `validation` settings; explicit `--analysis-unit parent` or `microspecies`; project output required |
+| `dataset-audit`, `decoys` | SDF/MOL2 or CSV/XLSX plus `--config` containing confirmed `ColumnMapping` (`molecule_id`, `structure`, `experimental_class`, `class_mapping_confirmed: true`); optional JSON output |
+| `import-pharmacophore` | CSV/XLSX CrossMiner tables, or SDF/MOL2/CSV/XLSX with the generic adapter and explicit `ImportOptions` mapping, result-state/hit evidence and score direction; optional canonical JSON output |
+| `validate` | Supported result sources plus JSON `import` and optional `validation` settings; explicit `--analysis-unit parent` or `microspecies`; project output required |
 | `report` | Saved project plus `--format html`, `pdf`, `xlsx`, or `methods`; optional `--run-id` selects a stored run, otherwise the selected run is reopened |
 
 The converter's `.smi` output is a tabular SMILES2Docking exchange file with a
@@ -98,7 +98,7 @@ from third-party obligations; it does not assert redistribution clearance.
 | Conformers only | Desktop molecular/SMILES input, project-bound job submission, progress, cancel/resume, and QC | Requires an active project and valid molecular inputs; no automatic microspecies/stereoisomer enumeration |
 | 3D to SMILES handoff | Desktop molecular source picker and CSV/XLSX/SMI export | SMILES2Docking is external |
 | Imported results to validation/report | Desktop result import, validation execution, persistence, result/plot display, report export | Requires experimental classes, explicit score semantics, and a project; unsupported statistical outputs stay unavailable |
-| Dataset/decoy audit | Desktop CSV/XLSX mapping, dataset audit, active selection, and decoy audit with displayed results | Experimental classes and molecular columns must be confirmed; audit does not execute external pharmacophore searches |
+| Dataset/decoy audit | Direct SDF/MOL2/CSV/XLSX mapping in each tool, optional metadata join, dataset audit, active selection and decoy audit | Experimental classes and molecular columns must be confirmed; audit does not execute external pharmacophore searches |
 | Full validation project | Project creation, imported-result analysis, save/reopen, run selection, reports | Molecular preparation and external pharmacophore searching remain separate stages |
 | Batch recipe | Imported-table validation and optional report execution, one published project per successful dataset, failure records | Only the supported import → validation → optional report sequence executes; unsupported module sequences fail explicitly |
 
@@ -108,15 +108,24 @@ conformer, and dataset/decoy operations are connected in the desktop.
 
 ## Conformers only
 
-1. Create or open a project. In Molecular Conversion, select an SDF, MOL2, or PDB
-   source and inspect charge, stereochemistry, confidence, and warnings. Valid
-   converted records become conformer inputs with their original parent UUIDs.
-2. Alternatively, open Conformer Generation and choose **Load SMILES for
-   conformers**. Use a UTF-8 `.smi`, `.smiles`, or `.txt` file containing one
+1. Open **Ferramentas → Conformer Generation** directly. Use **New project…**
+   or **Open project…** if needed; a project stores structures, QC and resumable
+   checkpoints. No previous Molecular Conversion step is required.
+2. Choose **Load SDF / MOL2 / SMILES for conformers…** and select your source.
+   SDF and MOL2 can contain multiple molecules; every record is checked. Inspect
+   the input summary and **Export input conversion QC…** before running.
+   Alternatively use a UTF-8 `.smi`, `.smiles`, or `.txt` file containing one
    `SMILES [molecule_ID]` record per line. Blank lines are ignored; missing IDs
    receive stable generated names. Headers, extra fields, invalid structures,
    unsafe IDs, and duplicate/colliding IDs are rejected for the whole import.
    Configure and submit the job. The host saves a unique run before dispatch.
+
+These are newly generated conformers: source connectivity and supplied
+stereochemistry are converted to isomeric SMILES; original coordinates are not
+retained as an input ensemble. Invalid, partially failed, ambiguous or colliding
+parent inputs block generation with an explanation; failed conversion QC remains
+exportable. The earlier Molecular Conversion → Conformer Generation route remains
+available, including PDB conversion with its confidence warnings.
 3. The standard maximum is 500 conformers per molecule. Advanced controls start
    with master seed `20240517`, automatic workers, no optional RMS pruning or
    energy window, and automatic MMFF94s → MMFF94 → UFF minimization fallback.
@@ -216,7 +225,7 @@ requires the editor's explicit overwrite confirmation.
 ## Standalone dataset/decoy audit
 
 The audit does not require ROC execution. Open the Dataset, Active Selection, or
-Decoy Audit tool. Choose **Import and map dataset…**, select CSV/XLSX, and confirm
+Decoy Audit tool. Choose **1. Import SDF / MOL2 / CSV / XLSX…** and confirm
 ID, SMILES, and experimental-class columns. Inspect the imported data and choose
 the policy controls shown for that tool. Select **Audit dataset**, **Select
 actives**, or **Audit decoys**. Results and failures are displayed after the
@@ -246,10 +255,11 @@ dataset, tool or configuration disables export until it is executed again.
 
 ## Scaffold audit
 
-Open **Scaffold audit** in Ferramentas, import CSV/XLSX and confirm parent ID,
+Open **Scaffold audit** in Ferramentas, import SDF/MOL2 or CSV/XLSX and confirm parent ID,
 SMILES and active/decoy classes. Select **Audit scaffolds**, then inspect both
 **Every parent / exclusions** and **Scaffold composition**. The bounded workflow
 accepts up to 10,000 rows / 5 MB and records RDKit version, mapping and source hash.
+Molecular imports additionally use the limits described below.
 
 The audit groups cyclic parents by Bemis-Murcko scaffold, retaining atom/bond types
 but omitting chirality. Acyclic molecules remain separate; every repeated parent ID
@@ -261,6 +271,41 @@ exclusion, aggregate and limitation through the same JSON/XLSX/CSV-ZIP formats.
 Standalone dataset, scaffold, molecular and conformer exports are separate from
 the validation workbook and validation-result package: export each tool's evidence
 from that tool. A project portable copy is a different, project-level operation.
+
+## SDF/MOL2 in independent modules
+
+Each molecular, dataset, scaffold and generic-results module has its own source
+picker. Open the desired tool directly; do not convert a molecular file to CSV
+just to use another module. Mapping dialogs scroll to remain usable on laptops.
+
+SDF/MOL2 imports expose generated `molecule_id`, `smiles`, `record_index` and
+`molecule_name` columns, plus original source properties. Name collisions receive
+a `source:` prefix; no property is overwritten. Molecular record indices start
+at 1, not at a fictitious spreadsheet row. Raw property precision is preserved.
+Limits are 5 MB/file, 1,000 molecules, 1,000 atoms/molecule, 1 MB/record and 256
+source properties. Correct invalid or ambiguous records before reimporting;
+dataset imports do not silently discard failed molecules.
+
+When class, activity or screening evidence is absent, expand **Show metadata /
+class options** in the mapper and **Attach experimental metadata (CSV / XLSX)…**.
+Choose the ID column from each source. Both files must have exactly matching,
+unique ID sets (including case and leading zeros); unmatched or duplicate IDs
+are rejected. Metadata column collisions receive `metadata_` or fail explicitly.
+Select the intended resulting columns and confirm their meaning. Original and
+metadata hashes, join columns and all values remain in exported evidence.
+
+For a known all-active or all-decoy set, explicitly select that whole-dataset
+class and check the confirmation before applying it. The application adds
+`pv_assigned_class` with researcher-declared provenance, without replacing source
+classes. It never infers experimental activity from structure or score. A single
+class is not sufficient for ROC; provide both classes for validation.
+
+For ROC, use **Import SDF / MOL2 / CSV / XLSX…** in Pharmacophore Results and map
+experimental class, score and `result_state` (`valid_score`, `no_hit`,
+`missing_failed`) or explicit hit evidence. The source file or attached metadata
+must contain those observations. Choose score direction deliberately. This is
+an import of existing screening results, not execution of a pharmacophore search.
+CrossMiner's dedicated import continues to accept its result tables.
 
 ## Full validation project and recovery
 

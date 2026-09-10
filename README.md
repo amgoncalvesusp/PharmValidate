@@ -7,7 +7,7 @@ PharmValidate is a scientific desktop and Python toolkit for pharmacophore valid
 - Author and inventor: Adriano Marques Gonçalves
 - Affiliation: UNIARA
 - Supported Python line: `>=3.12,<3.13`
-- Current package version: `0.2.0`
+- Current package version: `0.3.0`
 
 ## Dependency groups
 

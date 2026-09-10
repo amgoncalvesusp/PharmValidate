@@ -68,6 +68,10 @@ def test_native_chemistry_conversion_conformers(proof):
     assert proof["checks"]["chemistry"] is True
 
 
+def test_native_sdf_mol2_imports_and_conformers(proof):
+    assert proof["checks"]["molecular_imports"] is True
+
+
 def test_native_report_plot_export(proof):
     assert proof["checks"]["reports"] is True
 

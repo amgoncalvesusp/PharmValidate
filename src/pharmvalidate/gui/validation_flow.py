@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
 )
 
@@ -298,9 +299,15 @@ class ValidationFlow(QObject):
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._restore_pool.shutdown(wait=False, cancel_futures=True)
 
-    def _source_path(self) -> Path | None:
+    def _source_path(self, *, molecular: bool = False) -> Path | None:
         filename, _ = QFileDialog.getOpenFileName(
-            self.window, "Import pharmacophore results", filter="Results (*.csv *.xlsx *.xls)"
+            self.window,
+            "Import pharmacophore results",
+            filter=(
+                "Results / structures (*.csv *.xlsx *.sdf *.mol2)"
+                if molecular
+                else "CrossMiner results (*.csv *.xlsx *.xls)"
+            ),
         )
         return Path(filename) if filename else None
 
@@ -315,7 +322,7 @@ class ValidationFlow(QObject):
             self._page.import_crossminer(source, score)
 
     def _generic(self) -> None:
-        source = self._source_path()
+        source = self._source_path(molecular=True)
         if source is None:
             return
         module = import_module("pharmvalidate.gui.spreadsheet_mapper")
@@ -325,19 +332,27 @@ class ValidationFlow(QObject):
         mapper = module.SpreadsheetMapper(
             parent=dialog, required_roles=("molecule_id", "experimental_class", "score")
         )
-        layout.addWidget(mapper)
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(mapper)
+        layout.addWidget(scroll)
+        mapper.validation_failed.connect(self.window.set_status)
         lower = QCheckBox("Lower scores indicate better matches", dialog)
         layout.addWidget(lower)
         mapper.mapping_confirmed.connect(
-            lambda mapping: self._mapped(source, mapping, lower.isChecked(), dialog)
+            lambda mapping: self._mapped(
+                source, mapping, lower.isChecked(), dialog, dataset=mapper.preview
+            )
         )
         if mapper.load_source(source):
             dialog.resize(850, 650)
             dialog.exec()
 
-    def _mapped(self, source: Path, mapping: Any, lower: bool, dialog: QDialog) -> None:
+    def _mapped(
+        self, source: Path, mapping: Any, lower: bool, dialog: QDialog, *, dataset: Any = None
+    ) -> None:
         direction = "lower_is_better" if lower else "higher_is_better"
-        if self._page.import_generic(source, mapping, direction):
+        if self._page.import_generic(source, mapping, direction, dataset=dataset):
             dialog.accept()
 
 

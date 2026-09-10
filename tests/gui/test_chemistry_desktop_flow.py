@@ -8,7 +8,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QPushButton
 
 from pharmvalidate.application.project_lifecycle import ProjectLifecycleService
 from pharmvalidate.gui.app import ensure_application
@@ -70,7 +70,8 @@ class Host(QMainWindow):
         self.project_manager = ProjectManagerModule(
             self, application_service=ProjectLifecycleService()
         )
-        self.project_manager.create_project(root, name="Chemistry")
+        if root is not None:
+            self.project_manager.create_project(root, name="Chemistry")
         self.messages = []
         self.discarded = []
         self.workspace = SimpleNamespace(discard_tool_page=self.discarded.append)
@@ -213,3 +214,101 @@ def test_smiles_picker_loads_real_typed_application_records(desktop, monkeypatch
     parent = jobs.submitted[0].records[0].parent_record
     assert parent.user_id == "chiral_molecule"
     assert "@" in parent.isomeric_smiles
+
+
+@pytest.mark.parametrize("extension", ("sdf", "mol2"))
+def test_conformer_direct_structure_picker_requires_no_conversion_page(
+    desktop, monkeypatch, extension
+):
+    host, flow, page, jobs = desktop
+    source = Path(__file__).parents[1] / "fixtures" / "molecules" / f"ethanol_explicit.{extension}"
+    dialogs = []
+
+    def choose(*args, **kwargs):
+        dialogs.append(kwargs["filter"])
+        return str(source), ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", choose)
+    button = page.findChild(QPushButton, "conformerLoadSmilesButton")
+    assert "SDF" in button.text() and "MOL2" in button.text()
+    button.click()
+    assert "*.sdf" in dialogs[0] and "*.mol2" in dialogs[0]
+    assert flow._conversion is None
+    assert page.submit()
+    assert len(jobs.submitted[0].records) == 1
+    run = jobs.submitted[0].run_id
+    configuration = host.project_manager.session.manifest.settings["run_configurations"][run]
+    assert configuration["input_conversion"]["source_path"] == str(source)
+    assert configuration["source_geometry_preserved"] is False
+    summary = page.findChild(QLabel, "conformerInputSummary").text()
+    assert source.name in summary
+    assert "coordinates are not preserved" in summary
+    assert page.findChild(QPushButton, "conformerExportInputQcButton").isEnabled()
+
+
+def test_direct_partial_structure_import_blocks_old_batch_and_exports_qc(
+    desktop, tmp_path, monkeypatch
+):
+    import json
+
+    host, flow, page, jobs = desktop
+    flow.set_records((_batch_parent(),))
+    source = Path(__file__).parents[1] / "fixtures" / "molecules" / "partial_invalid.sdf"
+    assert not flow.load_molecular(source)
+    assert "Generation blocked" in page.findChild(QLabel, "conformerInputSummary").text()
+    assert page.submit() is None
+    assert not jobs.submitted
+    target = tmp_path / "input-qc.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(target), ""))
+    page.findChild(QPushButton, "conformerExportInputQcButton").click()
+    document = json.loads(target.read_text(encoding="utf-8"))
+    assert any(item["failure"] for item in document["result"]["result"]["outcomes"])
+
+
+@pytest.mark.parametrize("action", ("New", "Open"))
+def test_standalone_conformer_requires_project_then_keeps_page(qapp, tmp_path, action):
+    host = Host(None)
+    jobs = Jobs()
+    page = ConformerGenerationModule(host, job_service=jobs)
+    flow = ChemistryFlow(host)
+    flow.attach("conformers", page)
+    load = page.findChild(QPushButton, "conformerLoadSmilesButton")
+    assert load is not None
+    assert not load.isEnabled()
+    assert "project" in load.toolTip().lower()
+    signal = (
+        host.project_manager.create_destination_requested
+        if action == "New"
+        else host.project_manager.open_destination_requested
+    )
+    signal.connect(lambda: host.project_manager.create_project(tmp_path / "project", name="Run"))
+    project_button = page.findChild(QPushButton, f"conformer{action}ProjectButton")
+    assert project_button is not None
+    project_button.click()
+    assert flow._conformers is page
+    assert load.isEnabled()
+    source = Path(__file__).parents[1] / "fixtures" / "molecules" / "ethanol_explicit.sdf"
+    assert flow.load_molecular(source)
+    assert page.submit()
+    flow.shutdown()
+    page.close()
+    host.project_manager.shutdown()
+    host.close()
+
+
+def test_cancelled_standalone_project_dialog_keeps_import_disabled(qapp):
+    host = Host(None)
+    page = ConformerGenerationModule(host, job_service=Jobs())
+    flow = ChemistryFlow(host)
+    flow.attach("conformers", page)
+    project_button = page.findChild(QPushButton, "conformerNewProjectButton")
+    load = page.findChild(QPushButton, "conformerLoadSmilesButton")
+    assert project_button is not None
+    assert load is not None
+    project_button.click()
+    assert not load.isEnabled()
+    assert flow._records == ()
+    flow.shutdown()
+    host.project_manager.shutdown()
+    page.close()
+    host.close()

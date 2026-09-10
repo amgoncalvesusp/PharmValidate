@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pharmvalidate"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reproducible pharmacophore validation, molecular preparation and scientific reports."
 license = "MIT"
 license-files = ["LICENSE"]

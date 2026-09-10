@@ -113,7 +113,9 @@ class PharmacophoreSourceProvenance(PharmacophoreImportProvenance):
 
     @model_validator(mode="after")
     def _validate_physical_row(self) -> PharmacophoreSourceProvenance:
-        if self.source_row_number <= self.header_row:
+        if self.source_format.value not in {"sdf", "mol2"} and (
+            self.source_row_number <= self.header_row
+        ):
             raise ValueError("source_row_number must occur after the header row.")
         return self
 

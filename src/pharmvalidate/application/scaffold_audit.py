@@ -55,6 +55,7 @@ class ScaffoldAuditResult(FrozenDomainModel):
     source_path: str
     mapping: ColumnMapping
     rdkit_version: str
+    input_dataset: DatasetRecord | None = None
     algorithm: Literal["RDKit Bemis-Murcko scaffold"] = "RDKit Bemis-Murcko scaffold"
     algorithm_version: Literal["1"] = "1"
     include_chirality: Literal[False] = False
@@ -95,6 +96,11 @@ class ScaffoldAuditResult(FrozenDomainModel):
                 "limitations": self.limitations,
             },
             tables={
+                "input_rows": (
+                    tuple(dict(row) for row in self.input_dataset.source_rows)
+                    if self.input_dataset is not None
+                    else ()
+                ),
                 "parent_rows": tuple(row.model_dump(mode="json") for row in self.rows),
                 "scaffolds": tuple(group.model_dump(mode="json") for group in self.scaffolds),
             },
@@ -115,6 +121,7 @@ def execute_scaffold_audit(command: ScaffoldAuditCommand) -> ScaffoldAuditResult
         _group(smiles, members, len(cyclic)) for smiles, members in sorted(groups.items())
     )
     return ScaffoldAuditResult(
+        input_dataset=command.dataset,
         source_sha256=command.dataset.source_sha256,
         source_path=command.dataset.source_path,
         mapping=command.mapping,
