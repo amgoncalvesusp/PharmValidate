@@ -2,10 +2,15 @@
 
 PharmValidate is a scientific desktop and Python toolkit for pharmacophore validation, molecular preparation, dataset auditing, and reproducible reports. The current development version is not a validated v1.0 release.
 
+## Authors
+
+- Bruna Flôres Negrisoli (FMVZ-USP)
+- Isabel Cristina Conceição Periquito (FMVZ-USP)
+- Adriano Marques Gonçalves (UNIARA and FMVZ-USP)
+
 ## Project metadata
 
-- Author and inventor: Adriano Marques Gonçalves
-- Affiliation: UNIARA
+- Inventor: Adriano Marques Gonçalves
 - Supported Python line: `>=3.12,<3.13`
 - Current package version: `0.3.0`
 

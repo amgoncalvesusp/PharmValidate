@@ -12,18 +12,19 @@ results are not silently recalculated after software changes.
 
 ## Cite the software and the methods separately
 
-Software citation: Adriano Marques Gonçalves (UNIARA). *PharmValidate*, version
-0.1.0. Machine-readable author and version metadata are in
-[CITATION.cff](../../CITATION.cff). No software DOI, publication year, repository
-URL, or release date is asserted without owner-supplied metadata. The source
-package version does not establish a published release.
+Software citation: Bruna Flôres Negrisoli (FMVZ-USP), Isabel Cristina Conceição
+Periquito (FMVZ-USP), and Adriano Marques Gonçalves (UNIARA and FMVZ-USP).
+*PharmValidate*. Cite the version used in your analysis. Machine-readable author
+and version metadata are in [CITATION.cff](../../CITATION.cff).
+No software DOI, publication year, repository URL, or release date is asserted
+without owner-supplied metadata. The source package version does not establish
+a published release.
 
 Cite the foundation paper when explaining the motivating validation workflow;
 cite the individual numerical/chemical methods actually used. The foundation
 paper is not a substitute for citing this software, and the software is not a
-substitute for the underlying scientific references. The institution recorded for
-the software inventor is UNIARA; historical article affiliations are not reused
-as current software affiliations.
+substitute for the underlying scientific references. Use the authors' affiliations
+listed above when citing the software.
 
 ## Reproducibility record
 
